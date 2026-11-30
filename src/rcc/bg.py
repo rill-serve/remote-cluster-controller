@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 from rcc.config import Profile
 from rcc.errors import RemoteError
-from rcc.ssh import check_ssh_connection, run_remote, run_remote_capture
+from rcc.ssh import check_ssh_connection, quote_remote_dir, run_remote, run_remote_capture
 
 SESSION_PREFIX = "rcc-"
 RUN_DIR = ".rcc-runs"  # relative to remote_dir
@@ -96,10 +96,10 @@ def start_script_argv(
 def _start_argv(profile: Profile, name: str, cmd_str: str, *, env, cwd) -> list[str]:
     s = sanitize(name)
     base = f"{profile.remote_dir.rstrip('/')}/{RUN_DIR}"
-    logp = shlex.quote(f"{base}/{s}.log")
-    statp = shlex.quote(f"{base}/{s}.status")
-    logdir = shlex.quote(base)
-    work = shlex.quote(resolve_cwd(profile.remote_dir, cwd))
+    logp = quote_remote_dir(f"{base}/{s}.log")
+    statp = quote_remote_dir(f"{base}/{s}.status")
+    logdir = quote_remote_dir(base)
+    work = quote_remote_dir(resolve_cwd(profile.remote_dir, cwd))
     exports = _export(env)
     # The wrapper: mkdir the run dir, export env, cd, run the command under
     # pipefail inside a subshell whose stdout+stderr are teed to the log file,

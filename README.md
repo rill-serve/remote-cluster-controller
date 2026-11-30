@@ -53,6 +53,16 @@ remote_dir = "/abs/path/on/remote"
 # gpu_lock = "/tmp/rcc-gpu{N}.lock"
 # deny_gpus = [2]
 
+# Default concurrency for `rcc queue` on this host (task-spooler's TS_SLOTS);
+# `rcc q slots N` overrides it live.
+# queue_slots = 2
+
+# Which scheduler backs `rcc queue` here: "auto" (default; Slurm when the host
+# has sbatch, else rcc's built-in dispatcher), "ssh", or "slurm".
+# queue_backend = "slurm"
+# Extra sbatch flags for the Slurm backend (partition, time, account, qos, ...).
+# queue_sbatch_options = ["--partition=gpu", "--time=4:00:00"]
+
 # Per-profile env defaults, honored by `rcc run` and `rcc job submit`:
 [profiles.myhost.env]
 TRITON_CACHE_DIR = "/scratch/cache"
@@ -352,6 +362,102 @@ GPU coordination requires `python3` and `nvidia-smi` on the remote host.
 Managed Docker runs create an image-based container for the selected GPUs.
 The profile's `deny_gpus` list reserves indices from GPU-managed runs.
 
+## Queueing runs: queue (`q`)
+
+[task-spooler](https://github.com/justanhduc/task-spooler)-style FIFO queue that
+runs either on rcc's own built-in dispatcher (hosts without a scheduler) or on
+the cluster's Slurm — same verbs either way (`rcc queue` and its `rcc q` alias
+are the same commands):
+
+```bash
+rcc q add --name prep -- python preprocess.py     # enqueue; returns an id
+rcc q add --after prep -- python train.py         # dependency on a job
+rcc q add --gpus any:2 -- python train.py         # GPUs allocated at dispatch
+rcc q ps                                          # queued / running overview
+rcc q ps -l --json                                # include finished, machine-readable
+rcc q logs 3 -f                                   # follow a job's output
+rcc q wait 3                                      # block; exit code is the job's
+rcc q slots 2                                     # allow two concurrent jobs
+rcc q stop 3                                      # cancel a queued or running job
+rcc q clear                                       # drop finished jobs from the list
+```
+
+How it differs from task-spooler:
+
+- **Concurrency slots** (`ts -S`): `rcc q slots N` on the remote, or a per-profile
+  default with `queue_slots = N` in `.rcc/config.toml`.
+- **Dependencies** (`ts -D`/`-d`): `--after ID|name|last`, repeatable. A job
+  starts once every dependency has left the queue, so a cancelled parent still
+  unblocks its children.
+- **GPU slots** (`ts -g`): `--gpus any:N` claims N idle GPUs from `nvidia-smi` at
+  *dispatch* time (not submit time), `--gpus 0,1` pins indices. GPU-holding jobs
+  keep their slot blocked while waiting, exactly like the FIFO, and `deny_gpus`
+  from the profile is enforced. Composes with `--docker` via a placeholder that
+  the dispatcher rewrites into `--gpus device=...`.
+- **Output**: each job writes `remote_dir/.rcc-runs/<name>.{log,status}`, the
+  same files `rcc bg` and `rcc pull` use, so captured output and exit codes come
+  back with the usual `pull`/`logs`/`wait` verbs.
+
+Jobs run under a small dispatcher on the remote host (debug it in the
+foreground with `rcc q daemon`). It is started automatically by `rcc q add`, one
+per `remote_dir`, and idles out after a few minutes with an empty queue. It never
+dispatches the same job twice (an exclusive lock guards it), and jobs that
+outlive a dispatcher restart are re-adopted instead of being reported as failed.
+`rcc q kill-server` stops it, taking running jobs down with it.
+
+A queued job means exactly what the same `rcc run` would have meant: it accepts
+`--env`, `--env-file`, `--cwd`, `-s`, and the Docker flags, and its command line
+is stored as an argv (no shell rewriting), with `rcc pull`/`rcc bg` still
+usable afterwards.
+
+### The same verbs, on Slurm
+
+If the host has `sbatch`, the queue drives the cluster scheduler instead of the
+built-in dispatcher — same commands, no second vocabulary:
+
+```bash
+rcc q add --name sweep -- python train.py   # becomes `sbatch --wrap ...`
+rcc q add --after 524614 -- python eval.py  # --dependency=afterany:524614
+rcc q add --gpus any:2 -- python train.py   # --gres=gpu:2
+rcc q ps -l --json                          # squeue + recent sacct, one schema
+rcc q ps -l -n 0                            # ...or the whole sacct window
+rcc q logs sweep -f                         # tails .rcc-runs/sweep.log
+rcc q wait sweep                            # sacct's exit code, 124 on --timeout
+rcc q stop 524615                           # scancel
+```
+
+Selection is `--backend auto|ssh|slurm` on every verb (`-b`), defaulting to the
+profile's `queue_backend`, then to `auto`: Slurm when `command -v sbatch`
+resolves on the host, otherwise rcc's dispatcher. `rcc q ps -b all` merges both
+views with a `BACKEND` column, which is what you want mid-migration.
+
+What changes, and why:
+
+- `add` builds an `sbatch --wrap` job: env exports, `cd`, then `exec <argv>`, so
+  the batch exit status is your command's, which is what `sacct`'s `ExitCode`
+  reports back through `q wait`. `--output`/`--error` point at
+  `.rcc-runs/<name>.log`, so `q logs`, `rcc bg logs` and `rcc pull` keep working.
+- Cluster policy goes in `queue_sbatch_options` (partition, time, account, qos,
+  constraint) — rcc does not grow a flag for every `sbatch` option.
+- `--gpus` must be `any:N` (`--gres=gpu:N`); Slurm picks the devices, so pinned
+  indices are rejected instead of silently ignored. Inside Docker the GPU token
+  becomes `device=${CUDA_VISIBLE_DEVICES}`, expanded by Slurm's allocation at
+  run time.
+- Slurm owns three things rcc will not fake: **slots** (`q slots` explains why),
+  **`--all` cancellation** (refused — it would `scancel` jobs rcc never
+  submitted; use `q ps` and name the ids), and **history** (`q clear` is a no-op
+  because accounting lives in `sacct`).
+- Dependencies use `afterany`, matching the dispatcher's semantics: a failed or
+  cancelled parent still unblocks its children.
+- `q ps -l` lists the newest 20 finished jobs (`-n` changes that, `0` shows the
+  whole window). The window is the account's, not rcc's, so on a shared cluster
+  an uncapped `-l` is hundreds of rows of work rcc never submitted.
+- `q logs -f` ends when Slurm reports a terminal state *and* the log has stopped
+  growing. On clusters whose login nodes cache directory entries for tens of
+  seconds (`/users` on Alps, for instance) a batch node's writes show up late;
+  exiting the moment `sacct` says `COMPLETED` would drop a short job's whole
+  output. Expect the follow to linger a few seconds past the exit.
+
 ## Port-forwarding: tunnel
 
 ```bash
@@ -420,12 +526,15 @@ rcc run -s 'sacct -j 524614 --format=JobID,State,Elapsed,ExitCode,Reason'
 ## Roadmap / not yet implemented
 
 Tracked in the issue tracker; the four originally-deferred asks from issues #2/#3
-are now implemented (run tee, detached tmux runs, `job wait`, `status --json`).
-What remains is the Slurm-specific parsing work, which needs a live scheduler
-to validate:
+are now implemented (run tee, detached tmux runs, `job wait`, `status --json`),
+and `rcc queue` covers the task-spooler feature set (FIFO, slots, dependency
+chains, dispatch-time GPU slots, logs/wait/stop/clear) on top of rcc's own
+dispatcher or, with `--backend slurm`, the cluster scheduler (validated against a
+live Slurm on Alps; see the queue design doc).
+What remains is one piece of Slurm-specific parsing:
 - **Rank-aware Slurm logs** (`job tail --rank N`, distributing across the job's
   node list) — issue #2 P2. Needs a multi-node job to validate the node/rank
-  mapping; deferred until testable against a live scheduler.
+  mapping; deferred until testable against one.
 
 `rcc config --json`, `rcc status --json`, **and** `rcc job list/status --json`
 *are* available.
@@ -484,3 +593,4 @@ See the design docs for the full picture:
 
 - [`docs/superpowers/specs/2026-04-23-rcc-design.md`](docs/superpowers/specs/2026-04-23-rcc-design.md) — original v1 design.
 - [`docs/superpowers/specs/2026-06-28-rcc-issues-2-3.md`](docs/superpowers/specs/2026-06-28-rcc-issues-2-3.md) — issues #2 & #3: automation ergonomics, sync safety, lifecycle verbs, and a condensed usage tour.
+- [`docs/superpowers/specs/2026-11-30-rcc-queue.md`](docs/superpowers/specs/2026-11-30-rcc-queue.md) — `rcc queue`: task-spooler semantics, the built-in dispatcher, and Slurm as a switchable backend.

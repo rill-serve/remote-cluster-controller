@@ -122,10 +122,24 @@ def _export_prefix(env: dict[str, str] | None) -> str:
     return "".join(f"export {k}={shlex.quote(v)}; " for k, v in env.items())
 
 
+def quote_remote_dir(path: str) -> str:
+    """Quote a remote path for the remote shell, expanding a leading ``~``.
+
+    ``shlex.quote("~/scratch")`` would send the tilde literally (the remote
+    shell only expands it unquoted), and Python has no idea what the remote
+    ``$HOME`` is — so let the remote shell expand it.
+    """
+    if path == "~":
+        return '"$HOME"'
+    if path.startswith("~/"):
+        return '"$HOME"' + shlex.quote(path[1:])
+    return shlex.quote(path)
+
+
 def build_remote_command(
     work_dir: str, argv: list[str], *, env: dict[str, str] | None = None
 ) -> str:
-    quoted_dir = shlex.quote(work_dir)
+    quoted_dir = quote_remote_dir(work_dir)
     message = shlex.quote(f"error: remote directory does not exist: {work_dir}")
     command = " ".join(shlex.quote(arg) for arg in argv) if argv else "exec bash -l"
     return (
@@ -146,7 +160,7 @@ def build_remote_shell_command(
     expansion, redirects, and nested quotes survive the trip to the remote
     shell. This backs ``rcc run -s`` and the Slurm wrappers in :mod:`rcc.slurm`.
     """
-    quoted_dir = shlex.quote(work_dir)
+    quoted_dir = quote_remote_dir(work_dir)
     message = shlex.quote(f"error: remote directory does not exist: {work_dir}")
     return (
         "set -euo pipefail; "
@@ -169,7 +183,7 @@ def build_remote_docker_command(
 ) -> str:
     """Build a remote shell command that executes the user command through Docker."""
     work_dir = cwd or remote_dir
-    quoted_dir = shlex.quote(work_dir)
+    quoted_dir = quote_remote_dir(work_dir)
     message = shlex.quote(f"error: remote directory does not exist: {work_dir}")
     command = build_docker_invocation(remote_dir, work_dir, docker, argv, script=script, tty=tty)
     return (
@@ -179,6 +193,28 @@ def build_remote_docker_command(
         f"cd -- {quoted_dir}; "
         f"{command}"
     )
+
+
+def build_docker_argv(
+    remote_dir: str,
+    work_dir: str,
+    docker: DockerSpec,
+    argv: list[str],
+    *,
+    script: str | None = None,
+    tty: bool = False,
+) -> list[str]:
+    """Build the Docker invocation as an argv list (no shell quoting).
+
+    ``rcc queue`` stores jobs as argv, not shell strings, so it needs the same
+    invocation :func:`build_docker_invocation` renders, minus the quoting.
+    """
+    command = _docker_user_command(argv, script)
+    if docker.image:
+        return _docker_run_argv(remote_dir, work_dir, docker, command, tty=tty)
+    if docker.container:
+        return _docker_exec_argv(docker, command, tty=tty)
+    raise ConfigError("docker target requires image or container")
 
 
 def build_docker_invocation(
@@ -191,12 +227,7 @@ def build_docker_invocation(
     tty: bool = False,
 ) -> str:
     """Build the Docker argv as a shell-safe string for execution on the remote host."""
-    command = _docker_user_command(argv, script)
-    if docker.image:
-        return _shell_join(_docker_run_argv(remote_dir, work_dir, docker, command, tty=tty))
-    if docker.container:
-        return _shell_join(_docker_exec_argv(docker, command, tty=tty))
-    raise ConfigError("docker target requires image or container")
+    return _shell_join(build_docker_argv(remote_dir, work_dir, docker, argv, script=script, tty=tty))
 
 
 def _docker_user_command(argv: list[str], script: str | None) -> list[str]:

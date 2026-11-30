@@ -16,6 +16,7 @@ from rcc.commands import init as init_cmd
 from rcc.commands import job as job_cmd
 from rcc.commands import pull as pull_cmd
 from rcc.commands import push as push_cmd
+from rcc.commands import queue as queue_cmd
 from rcc.commands import run as run_cmd
 from rcc.commands import shell as shell_cmd
 from rcc.commands import status as status_cmd
@@ -122,6 +123,35 @@ job_app.command(name="tail")(_wrap(job_cmd.tail))
 job_app.command(name="cancel")(_wrap(job_cmd.cancel))
 job_app.command(name="wait")(_wrap(job_cmd.wait))
 app.add_typer(job_app, name="job")
+
+
+def _queue_group() -> typer.Typer:
+    """A fresh queue group so `rcc queue` and the `rcc q` alias stay independent."""
+    group = typer.Typer(
+        help="Task-spooler-style queue on the remote host: FIFO with concurrency slots, "
+        "dependencies, and GPU allocation at dispatch time — run by rcc's own dispatcher "
+        "or, with --backend slurm, by the cluster scheduler (also `rcc q`).",
+        no_args_is_help=True,
+        add_completion=False,
+    )
+    add_settings = {"allow_extra_args": True, "ignore_unknown_options": True}
+    group.command(name="add", context_settings=add_settings)(_wrap(queue_cmd.add))
+    group.command(name="submit", context_settings=add_settings, hidden=True)(_wrap(queue_cmd.add))
+    group.command(name="ps")(_wrap(queue_cmd.ps))
+    group.command(name="list", hidden=True)(_wrap(queue_cmd.ps))
+    group.command(name="logs")(_wrap(queue_cmd.logs))
+    group.command(name="wait")(_wrap(queue_cmd.wait))
+    group.command(name="stop")(_wrap(queue_cmd.stop))
+    group.command(name="clear")(_wrap(queue_cmd.clear))
+    group.command(name="slots")(_wrap(queue_cmd.slots))
+    group.command(name="kill-server")(_wrap(queue_cmd.kill_server))
+    group.command(name="daemon")(_wrap(queue_cmd.daemon))
+    return group
+
+
+# Two independent groups: same verbs under the long name and the `ts`-style alias.
+app.add_typer(_queue_group(), name="queue")
+app.add_typer(_queue_group(), name="q")
 
 
 @app.command(name="version")

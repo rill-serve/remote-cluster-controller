@@ -10,11 +10,13 @@ from rcc.config import DockerSpec, Profile
 from rcc.errors import MissingDependencyError, RemoteError
 from rcc.slurm import ensure_slurm
 from rcc.ssh import (
+    build_remote_command,
     build_rsync_e_string,
     build_ssh_local_forward_args,
     ensure_remote_dir,
     mux_check,
     mux_exit,
+    quote_remote_dir,
     run_remote,
     run_remote_capture,
 )
@@ -267,3 +269,14 @@ def test_mux_exit_raises_when_ssh_missing(monkeypatch):
     monkeypatch.setattr("rcc.ssh.shutil.which", lambda name: None)
     with pytest.raises(MissingDependencyError):
         mux_exit(make_profile())
+
+
+def test_a_leading_tilde_is_left_for_the_remote_shell_to_expand():
+    """`remote_dir = "~/scratch"` must reach $HOME on the remote, unquoted."""
+    assert quote_remote_dir("~/scratch") == '"$HOME"/scratch'
+    assert quote_remote_dir("~/my scratch") == '"$HOME"' + "'/my scratch'"
+    assert quote_remote_dir("~") == '"$HOME"'
+    assert quote_remote_dir("/abs/path") == "/abs/path"
+    # ~user is not ours to expand; the remote shell can still handle it.
+    assert quote_remote_dir("~other/x") == "'~other/x'"
+    assert 'cd -- "$HOME"/scratch' in build_remote_command("~/scratch", ["ls"])

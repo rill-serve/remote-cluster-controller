@@ -68,6 +68,14 @@ class Profile:
     # Shared lock path template and GPU indices reserved on this host.
     gpu_lock: str | None = None
     deny_gpus: tuple[int, ...] = ()
+    # Default concurrency for ``rcc queue`` (task-spooler's TS_SLOTS). Also
+    # settable per host with ``rcc queue slots N``.
+    queue_slots: int | None = None
+    # Which scheduler backs ``rcc queue`` on this host: "auto" (Slurm when
+    # sbatch is installed, else rcc's built-in dispatcher), "ssh", or "slurm".
+    queue_backend: str | None = None
+    # Extra sbatch options for the Slurm backend (partition, time, account, ...).
+    queue_sbatch_options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -117,6 +125,9 @@ def _parse_config(path: Path, raw: dict[str, Any], *, layered: bool = False) -> 
     return Config(default=default, profiles=profiles)
 
 
+QUEUE_BACKENDS = ("auto", "ssh", "slurm")
+
+
 def _parse_profile(
     path: Path, name: str, body: dict[str, Any], *, allow_missing_dir: bool
 ) -> Profile:
@@ -151,6 +162,23 @@ def _parse_profile(
         type(index) is not int or index < 0 for index in deny_gpus
     ):
         raise ConfigError(f"{path}: profile '{name}' deny_gpus must be an array of GPU indices")
+    queue_slots = body.get("queue_slots")
+    if queue_slots is not None and (type(queue_slots) is not int or queue_slots < 1):
+        raise ConfigError(f"{path}: profile '{name}' queue_slots must be a positive integer")
+    queue_backend = body.get("queue_backend")
+    if queue_backend is not None:
+        if not isinstance(queue_backend, str) or queue_backend not in QUEUE_BACKENDS:
+            raise ConfigError(
+                f"{path}: profile '{name}' queue_backend must be one of "
+                f"{', '.join(QUEUE_BACKENDS)}"
+            )
+    sbatch_options = body.get("queue_sbatch_options", [])
+    if not isinstance(sbatch_options, list) or any(
+        not isinstance(option, str) or not option for option in sbatch_options
+    ):
+        raise ConfigError(
+            f"{path}: profile '{name}' queue_sbatch_options must be an array of strings"
+        )
 
     return Profile(
         host=body["host"],
@@ -161,6 +189,9 @@ def _parse_profile(
         docker=docker,
         gpu_lock=gpu_lock,
         deny_gpus=tuple(deny_gpus),
+        queue_slots=queue_slots,
+        queue_backend=queue_backend,
+        queue_sbatch_options=tuple(sbatch_options),
         **optional,
     )
 

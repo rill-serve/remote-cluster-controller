@@ -331,3 +331,59 @@ def test_load_config_rejects_bad_docker_mount_mode(tmp_path: Path):
     )
     with pytest.raises(ConfigError, match="ro"):
         load_config(rcc / "config.toml")
+
+
+def test_queue_slots_is_parsed(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_slots = 3'))
+    assert resolve_profile(project).queue_slots == 3
+
+
+def test_queue_slots_must_be_a_positive_integer(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_slots = 0'))
+    with pytest.raises(ConfigError, match="queue_slots"):
+        resolve_profile(project)
+
+
+def test_queue_backend_and_sbatch_options_are_parsed(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(
+        path.read_text().replace(
+            'remote_dir = "/r"',
+            'remote_dir = "/r"\nqueue_backend = "slurm"\n'
+            'queue_sbatch_options = ["--partition=gpu", "--time=4:00:00"]',
+        )
+    )
+    profile = resolve_profile(project)
+    assert profile.queue_backend == "slurm"
+    assert profile.queue_sbatch_options == ("--partition=gpu", "--time=4:00:00")
+
+
+def test_queue_backend_defaults_to_auto_detection(tmp_path: Path):
+    assert resolve_profile(_rich_config(tmp_path)).queue_backend is None
+
+
+def test_queue_backend_must_be_a_known_scheduler(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(
+        path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_backend = "ts"')
+    )
+    with pytest.raises(ConfigError, match="queue_backend must be one of auto, ssh, slurm"):
+        resolve_profile(project)
+
+
+def test_queue_sbatch_options_must_be_strings(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(
+        path.read_text().replace(
+            'remote_dir = "/r"', 'remote_dir = "/r"\nqueue_sbatch_options = ["--partition=gpu", 3]'
+        )
+    )
+    with pytest.raises(ConfigError, match="queue_sbatch_options must be an array of strings"):
+        resolve_profile(project)
