@@ -43,6 +43,7 @@ def push(
     no_ignore: bool = False,
     paths: list[str] | None = None,
     keep_remote: list[str] | None = None,
+    filter_files: list[Path] | None = None,
 ) -> None:
     extra_excludes = extra_excludes or []
     includes = includes or []
@@ -67,6 +68,7 @@ def push(
                 extra_excludes=extra_excludes,
                 includes=includes,
                 keep_remote=keep_remote,
+                filter_files=filter_files,
             )
         return
 
@@ -84,10 +86,12 @@ def push(
             delete=delete,
             mirror=mirror,
             keep_remote=keep_remote,
+            filter_files=filter_files,
         )
         _invoke(argv, dry_run=dry_run, label=f"{profile.remote_dir}/", direction="upload")
         return
 
+    _require_rsync_for_filters(filter_files)
     log.warning("rsync/ssh not on PATH; using paramiko fallback")
     _paramiko_push(
         project_dir,
@@ -115,6 +119,7 @@ def pull(
     paths: list[str] | None = None,
     local_dest: Path | None = None,
     keep_remote: list[str] | None = None,
+    filter_files: list[Path] | None = None,
 ) -> None:
     extra_excludes = extra_excludes or []
     includes = includes or []
@@ -137,6 +142,7 @@ def pull(
                 extra_excludes=extra_excludes,
                 includes=includes,
                 keep_remote=keep_remote,
+                filter_files=filter_files,
             )
         return
 
@@ -152,10 +158,12 @@ def pull(
             delete=delete,
             mirror=mirror,
             keep_remote=keep_remote,
+            filter_files=filter_files,
         )
         _invoke(argv, dry_run=dry_run, label=f"{profile.remote_dir}/", direction="download")
         return
 
+    _require_rsync_for_filters(filter_files)
     log.warning("rsync/ssh not on PATH; using paramiko fallback")
     _paramiko_pull(
         project_dir,
@@ -184,6 +192,7 @@ def _push_path(
     extra_excludes: list[str],
     includes: list[str],
     keep_remote: list[str],
+    filter_files: list[Path] | None = None,
 ) -> None:
     local_source = project_dir / rel
     if not local_source.exists():
@@ -209,6 +218,7 @@ def _push_path(
         mirror=False,
         keep_remote=keep_remote,
         source_trailing_slash=False,  # copy the named item, preserving rel path
+        filter_files=filter_files,
     )
     _invoke(
         argv, dry_run=dry_run, label=f"{profile.remote_dir.rstrip('/')}/{rel}", direction="upload"
@@ -224,6 +234,7 @@ def _pull_path(
     extra_excludes: list[str],
     includes: list[str],
     keep_remote: list[str],
+    filter_files: list[Path] | None = None,
 ) -> None:
     parent = PurePosixPath(rel).parent.as_posix()
     local_parent = dest_root / parent if parent and parent != "." else dest_root
@@ -242,6 +253,7 @@ def _pull_path(
         mirror=False,
         keep_remote=keep_remote,
         source_trailing_slash=False,
+        filter_files=filter_files,
     )
     _invoke(
         argv, dry_run=dry_run, label=f"{profile.remote_dir.rstrip('/')}/{rel}", direction="download"
@@ -259,6 +271,13 @@ def _invoke(argv: list[str], *, dry_run: bool, label: str, direction: str) -> No
         print(format_dry_run_summary(summary, label=label, direction=direction))
         return
     run_rsync(argv, label=label, direction=direction)
+
+
+def _require_rsync_for_filters(filter_files: list[Path] | None) -> None:
+    if filter_files:
+        raise MissingDependencyError(
+            "--filter-file requires rsync on PATH; the paramiko fallback cannot apply it"
+        )
 
 
 def _normalize_paths(paths: list[str], *, base: Path, check_local: bool = True) -> list[str]:

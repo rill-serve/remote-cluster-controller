@@ -93,7 +93,9 @@ def add(
         "'0,1' pins indices (rcc dispatcher only).",
     ),
     gpu_lock: str | None = typer.Option(
-        None, "--gpu-lock", metavar="PATH", help="Shared lock filename with a {N} placeholder."
+        None, "--gpu-lock", metavar="PATH",
+        help="Shared lock path; {N} expands to each GPU index, a path without {N} locks "
+        "the whole host.",
     ),
     docker: bool = typer.Option(
         False, "--docker", help="Queue the command through the profile's Docker target."

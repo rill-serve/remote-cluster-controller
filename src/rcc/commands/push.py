@@ -42,6 +42,15 @@ def push(
         help="Remote glob to protect from --delete/--mirror even if ignored "
         "(repeatable). Stacks on top of the profile's keep_remote.",
     ),
+    filter_file: list[Path] | None = typer.Option(
+        None,
+        "--filter-file",
+        exists=True,
+        readable=True,
+        help="rsync filter-rule file in merge syntax ('+ pat' include, '- pat' exclude, "
+        "'P pat' protect), applied before rccignore (repeatable). Pair with "
+        "--no-ignore for an allowlist such as a build context.",
+    ),
     profile: str | None = typer.Option(None, "--profile"),
     host: str | None = typer.Option(None, "--host"),
     remote_dir: str | None = typer.Option(None, "--remote-dir"),
@@ -77,4 +86,5 @@ def push(
         no_ignore=no_ignore,
         paths=paths,
         keep_remote=keep_remote or [],
+        filter_files=[path.resolve() for path in filter_file or []],
     )

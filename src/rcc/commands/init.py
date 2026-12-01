@@ -20,7 +20,7 @@ remote_dir = "/path/on/remote" # change me
 # identity_file = "~/.ssh/id_ed25519"
 
 # Shared GPU coordination on the remote host:
-# gpu_lock = "/tmp/rcc-gpu{N}.lock"
+# gpu_lock = "/tmp/rcc-gpu{N}.lock"   # no {N} = one host-wide lock
 # deny_gpus = [2]
 
 # Per-profile env defaults honored by `rcc run` (issue #2 P1):

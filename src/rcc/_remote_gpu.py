@@ -118,6 +118,7 @@ def _ownership(paths, options):
         "image": options["image"],
         "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "pid": os.getpid(),
+        "gpus": options["indices"],
     }
     with contextlib.ExitStack() as stack:
         files = []
@@ -285,7 +286,8 @@ def _run(options):
     for signum in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, interrupt)
     indices = options["indices"]
-    paths = [_path(options["lock"], index) for index in sorted(indices)]
+    # A lock template without {N} yields one path for every index: the whole host.
+    paths = sorted({_path(options["lock"], index) for index in indices})
     checks = options["idle_checks"]
     consecutive = 0
     while interrupt.signum is None:

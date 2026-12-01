@@ -11,7 +11,7 @@ from rcc import bg, gpu
 from rcc.config import DockerMount, DockerSpec, resolve_profile, validate_gpu_lock
 from rcc.context import merge_cli_overrides
 from rcc.errors import RemoteError
-from rcc.ssh import run_remote, run_remote_tee
+from rcc.ssh import build_docker_invocation, run_remote, run_remote_tee
 
 
 def run(
@@ -122,7 +122,8 @@ def run(
         None,
         "--gpu-lock",
         metavar="PATH",
-        help="Shared remote lock filename with a {N} placeholder.",
+        help="Shared remote lock path; {N} expands to each GPU index, a path without "
+        "{N} locks the whole host (one file for every selected GPU).",
     ),
     docker_shm_size: str | None = typer.Option(
         None,
@@ -229,9 +230,19 @@ def run(
             raise typer.BadParameter("--wait-idle-gpus and --gpu-lock require --gpus")
         if resolved.deny_gpus and (detach or docker_target is not None):
             raise typer.BadParameter("this profile reserves GPU indices; select GPUs with --gpus")
-        if detach and docker_target is not None:
-            raise typer.BadParameter("--docker is not supported with --detach yet")
         remote_argv, remote_script = argv, shell
+        if detach and docker_target is not None:
+            # tmux wraps the same `docker run` the foreground path executes; the
+            # container's output lands in the .rcc-runs log like any detached run.
+            remote_argv = []
+            remote_script = build_docker_invocation(
+                resolved.remote_dir,
+                bg.resolve_cwd(resolved.remote_dir, cwd),
+                docker_target,
+                argv,
+                script=shell,
+                tty=False,
+            )
 
     if session_name is not None:
         try:

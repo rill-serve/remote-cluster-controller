@@ -50,7 +50,7 @@ remote_dir = "/abs/path/on/remote"
 # keep_remote = ["logs/", "cache/", "*.safetensors", "last_service.env"]
 
 # Optional coordination settings for a shared GPU host.
-# gpu_lock = "/tmp/rcc-gpu{N}.lock"
+# gpu_lock = "/tmp/rcc-gpu{N}.lock"       # {N} = GPU index; omit {N} for one host-wide lock
 # deny_gpus = [2]
 
 # Default concurrency for `rcc queue` on this host (task-spooler's TS_SLOTS);
@@ -126,6 +126,11 @@ as `env`. Lists are replaced as a whole. CLI overrides take precedence over
 both files. Set `default` in either file, or use `--profile` to choose among
 multiple profiles.
 
+One key goes the other way: a `remote_dir` set in the user file replaces the
+project's. A committed config cannot know every user's scratch directory, so
+its `remote_dir` is the shared default and a personal one wins; `--remote-dir`
+still wins over both.
+
 `rcc --profile beverin job list`, `job status`, and `job tail` also work
 outside a project. If `remote_dir` is omitted, they run from the remote login
 directory. Use `job tail --file /absolute/path/to/slurm.log` for logs stored
@@ -168,7 +173,14 @@ rcc pull jobs/sweep/                 # fetch a subtree even if it's in rccignore
 rcc pull jobs/sweep/ ./out/          # ...reconstructed under ./out/
 rcc push --no-ignore                 # bypass rccignore for a whole-project transfer
 rcc push --include '*.bin'           # extra include globs
+rcc push --no-ignore --filter-file ctx.rules   # rsync merge rules: an allowlist
 ```
+
+`--filter-file` (repeatable) reads rsync filter rules in merge syntax —
+`+ pattern` include, `- pattern` exclude, `P pattern` protect — and applies them
+before `rccignore`, so a build-context allowlist such as
+`+ /src/***/`, `- /src/*/tests/`, `+ /meta/docker/***`, `+ /pyproject.toml`,
+`- *` works when paired with `--no-ignore`. The rules need rsync on PATH.
 
 ### Output: quiet by default (issue #6)
 
@@ -285,7 +297,10 @@ Important semantics:
   inside the container.
 - `--docker-image` and `--docker-container` are mutually exclusive. Image mode
   uses `docker run --rm`; container mode uses `docker exec`.
-- `--detach --docker` accepts image targets with explicit `--gpus` indices.
+- `--detach --docker` wraps the same `docker run` in the tmux session, with or
+  without `--gpus`: without, the container's output lands in `.rcc-runs/<name>.log`
+  like any detached run; with `--gpus`, the GPU supervisor creates and starts the
+  container.
 
 For one-off overrides:
 
@@ -352,7 +367,12 @@ fails if a selected GPU is already locked.
 
 Users coordinating on the same host need a common lock path. The default is
 `/tmp/rcc-gpu{N}.lock`, where `{N}` is the GPU index. Set `gpu_lock` in the
-profile or pass `--gpu-lock` to both `run` and `gpus` for a custom path.
+profile or pass `--gpu-lock` to both `run` and `gpus` for a custom path. A
+path **without** `{N}` is a host-wide lock: every run takes that one file
+whatever indices it selected, so `rcc run --gpus 0,1` waits behind a plain
+`flock <path>` held by a hand-written launcher, and that launcher's `flock`
+waits behind rcc. `rcc gpus` then reports every GPU as claimed by that run
+(the JSON `claim.gpus` lists the indices it actually uses).
 `rcc gpus` reports device usage and active claims, including owner, session,
 image, and start time when available. Locks coordinate launches that use the
 same lock path. The idle checks also detect compute processes from other

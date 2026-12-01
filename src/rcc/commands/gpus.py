@@ -15,7 +15,8 @@ def gpus(
         None,
         "--gpu-lock",
         metavar="PATH",
-        help="Shared remote lock filename with a {N} placeholder.",
+        help="Shared remote lock path; {N} expands to each GPU index, a path without "
+        "{N} is a host-wide lock.",
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit GPU state and ownership as JSON."),
     profile: str | None = typer.Option(None, "--profile"),

@@ -42,6 +42,7 @@ def build_rsync_argv(
     keep_remote: list[str] | None = None,
     source_trailing_slash: bool = True,
     verbose: bool | None = None,
+    filter_files: list[Path] | None = None,
 ) -> list[str]:
     # Quiet transfers only need the stats block to build their summary.
     if verbose is None:
@@ -58,6 +59,10 @@ def build_rsync_argv(
     ]
     if verbose:
         argv.append("-v")
+    # rsync merge files ("+ pat" include, "- pat" exclude, "P pat" protect) come
+    # before rccignore so an allowlist's trailing "- *" is not pre-empted by it.
+    for path in filter_files or []:
+        argv.extend(["--filter", f"merge {path}"])
     if exclude_from is not None and not no_ignore:
         argv.append(f"--exclude-from={exclude_from}")
     argv.extend(f"--exclude={pattern}" for pattern in extra_excludes)

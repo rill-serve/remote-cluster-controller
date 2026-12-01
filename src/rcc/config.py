@@ -197,13 +197,13 @@ def _parse_profile(
 
 
 def validate_gpu_lock(template: str) -> None:
-    if (
-        not isinstance(template, str)
-        or not template.startswith("/")
-        or "{N}" not in template.rsplit("/", 1)[-1]
-        or "\x00" in template
-    ):
-        raise ValueError("GPU lock path must be absolute and contain {N} in its filename")
+    # {N} is optional: a path without it is a host-wide lock, taken once for the
+    # whole run whatever the selected indices, so it interoperates with the plain
+    # `flock <path>` that hand-written launchers use.
+    if not isinstance(template, str) or not template.startswith("/") or "\x00" in template:
+        raise ValueError("GPU lock path must be absolute")
+    if "{N}" in template and "{N}" not in template.rsplit("/", 1)[-1]:
+        raise ValueError("GPU lock {N} placeholder must be in its filename")
 
 
 def _parse_env(path: Path, name: str, raw: Any) -> dict[str, str]:
@@ -386,7 +386,18 @@ def load_layered_config(start: Path) -> Config:
         return _parse_config(user_path, user, layered=True)
     project_path = rcc_dir / "config.toml"
     project = _read_config(project_path, optional=bool(user))
-    return _parse_config(project_path, _merge_tables(user, project), layered=True)
+    merged = _parse_config(project_path, _merge_tables(user, project), layered=True)
+    if not user.get("profiles"):
+        return merged
+    # The one key the user file wins: a shared project cannot know every user's
+    # scratch, so its remote_dir is the default and a user-level one replaces it.
+    user_cfg = _parse_config(user_path, user, layered=True)
+    overrides = {
+        name: dataclasses.replace(merged.profiles[name], remote_dir=profile.remote_dir)
+        for name, profile in user_cfg.profiles.items()
+        if profile.remote_dir and name in merged.profiles
+    }
+    return dataclasses.replace(merged, profiles=merged.profiles | overrides)
 
 
 def resolve_profile(

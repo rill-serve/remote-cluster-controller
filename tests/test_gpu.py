@@ -39,7 +39,7 @@ def mock_nvidia(tmp_path: Path, monkeypatch) -> Path:
     return state
 
 
-def _gpu_run(tmp_path, command, *, indices, checks=0):
+def _gpu_run(tmp_path, command, *, indices, checks=0, lock=None):
     return gpu.run_argv(
         Profile(host="host", remote_dir=str(tmp_path)),
         command,
@@ -49,19 +49,19 @@ def _gpu_run(tmp_path, command, *, indices, checks=0):
         tty=False,
         session="sweep",
         indices=indices,
-        lock=str(tmp_path / "gpu{N}.lock"),
+        lock=str(tmp_path / lock if lock else tmp_path / "gpu{N}.lock"),
         idle_checks=checks,
         idle_interval=0.02,
         idle_memory_mib=20,
     )
 
 
-def _inventory(tmp_path):
+def _inventory(tmp_path, lock="gpu{N}.lock"):
     def local_capture(_profile, argv, *, cwd):
         return subprocess.run(argv, capture_output=True, text=True, timeout=5)
 
     with patch("rcc.gpu.run_remote_capture", side_effect=local_capture):
-        return gpu.list_gpus(Profile("host", str(tmp_path)), str(tmp_path / "gpu{N}.lock"))
+        return gpu.list_gpus(Profile("host", str(tmp_path)), str(tmp_path / lock))
 
 
 def _await_file(path):
@@ -106,6 +106,46 @@ def test_gpu_claim_blocks_overlap_and_is_visible(tmp_path, mock_nvidia):
         done.touch()
         assert owner.wait(timeout=5) == 0
     assert _inventory(tmp_path)[1]["claim"] is None
+
+
+def test_host_wide_lock_claims_one_file_for_every_gpu(tmp_path, mock_nvidia):
+    # A lock path without {N} is one file for the whole host: a run on GPU 1 blocks a
+    # competing run on GPU 0, `gpus` reports every GPU as claimed, and a plain
+    # `flock <path>` from another launcher holds the same file.
+    ready, done = (tmp_path / name for name in ("ready", "done"))
+    lock = "rill-sgs-gpu07.lock"
+    holder = _gpu_run(
+        tmp_path,
+        [
+            "bash",
+            "-c",
+            'touch "$1"; while [[ ! -e "$2" ]]; do sleep .02; done',
+            "bash",
+            str(ready),
+            str(done),
+        ],
+        indices=[1],
+        lock=lock,
+    )
+    owner = subprocess.Popen(holder)
+    try:
+        _await_file(ready)
+        assert sorted(p.name for p in tmp_path.glob("*.lock")) == [lock]
+        rows = _inventory(tmp_path, lock)
+        assert [row["locked"] for row in rows] == [True, True]
+        assert rows[0]["claim"]["gpus"] == [1] and rows[1]["claim"]["session"] == "sweep"
+        competing = subprocess.run(
+            _gpu_run(tmp_path, ["false"], indices=[0], lock=lock),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert competing.returncode != 0
+        assert "already locked" in competing.stderr
+    finally:
+        done.touch()
+        assert owner.wait(timeout=5) == 0
+    assert [row["locked"] for row in _inventory(tmp_path, lock)] == [False, False]
 
 
 def test_gpu_waits_for_apps_before_launching(tmp_path, mock_nvidia):

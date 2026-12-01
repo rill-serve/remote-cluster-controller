@@ -49,6 +49,40 @@ def test_build_argv_mirror_adds_delete_excluded(tmp_path: Path):
     assert "--delete-excluded" in argv
 
 
+def test_build_argv_filter_files_precede_rccignore(tmp_path: Path):
+    rules = tmp_path / "context.rules"
+    rules.write_text("+ /src/***\n- *\n")
+    argv = build_rsync_argv(
+        source=tmp_path,
+        destination="h:/srv/app",
+        e_string="ssh",
+        exclude_from=_ignore(tmp_path),
+        extra_excludes=[],
+        filter_files=[rules],
+    )
+    assert argv[argv.index("--filter") + 1] == f"merge {rules}"
+    assert argv.index("--filter") < next(i for i, a in enumerate(argv) if "--exclude-from" in a)
+
+
+def test_push_filter_file_requires_rsync_on_path(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".rcc").mkdir()
+    (tmp_path / ".rcc" / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost = "h"\nremote_dir = "/srv/app"\n'
+    )
+    rules = tmp_path / "rules"
+    rules.write_text("- *\n")
+    monkeypatch.setattr("rcc.sync.shutil.which", lambda name: None)
+    with pytest.raises(MissingDependencyError, match="filter-file"):
+        push(
+            project_dir=tmp_path,
+            profile=make_profile(),
+            dry_run=False,
+            delete=False,
+            filter_files=[rules],
+        )
+
+
 def test_build_argv_delete_only_is_bounded(tmp_path: Path):
     argv = build_rsync_argv(
         source=tmp_path,
