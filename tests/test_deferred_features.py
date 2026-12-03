@@ -168,6 +168,51 @@ def test_slurm_parse_outcome_empty():
     assert slurm.outcome_to_exit_code(o) == 1
 
 
+def test_slurm_sacct_outcome_argv_allocations_only():
+    # -X drops .batch/.extern step rows, so every line is one attempt of the job.
+    argv = slurm.sacct_outcome_argv("123")
+    assert argv[:2] == ["sacct", "-X"]
+    assert "-n" in argv and "-P" in argv
+    assert "--format=State,ExitCode,Reason" in argv
+
+
+def test_slurm_parse_outcome_preempted_is_not_success():
+    # sacct records ExitCode as RETURN:SIGNAL; a preempted job is 0:15, not 0.
+    o = slurm.parse_outcome("PREEMPTED|0:15|Priority\n")
+    assert not o.ok and o.preempted
+    assert (o.exit_code, o.signal, o.reason) == (0, 15, "Priority")
+    assert slurm.outcome_to_exit_code(o) == slurm.PREEMPTED_EXIT_CODE
+
+
+def test_slurm_parse_outcome_killed_by_signal_is_not_zero():
+    # 0 + signal -> the shell's 128+SIG convention; a real return code still wins.
+    assert slurm.outcome_to_exit_code(slurm.parse_outcome("CANCELLED by 1000|0:9\n")) == 137
+    assert slurm.outcome_to_exit_code(slurm.parse_outcome("FAILED|0:15\n")) == 143
+    assert slurm.outcome_to_exit_code(slurm.parse_outcome("FAILED|2:9\n")) == 2
+
+
+def test_slurm_parse_outcome_requeued_then_completed():
+    # Same JobID, one row per attempt; the LAST row is the final outcome.
+    sacct = "PREEMPTED|0:15|Priority\nCOMPLETED|0:0|None\n"
+    o = slurm.parse_outcome(sacct)
+    assert o.ok and not o.preempted
+    assert o.preempted_count == 1 and o.attempts == 2
+    assert o.reason is None
+    assert slurm.outcome_to_exit_code(o) == 0
+
+
+def test_slurm_parse_outcome_preempted_repeatedly_then_gone():
+    sacct = "PREEMPTED|0:9|Priority\nPREEMPTED|0:9|Preempted\nPREEMPTED|0:9|Priority\n"
+    o = slurm.parse_outcome(sacct)
+    assert o.preempted and o.preempted_count == 2 and o.attempts == 3
+    assert slurm.outcome_to_exit_code(o) == slurm.PREEMPTED_EXIT_CODE
+
+
+def test_slurm_parse_outcome_ignores_blank_lines_and_old_two_column():
+    o = slurm.parse_outcome("\nCOMPLETED|0:0\n\n")
+    assert o.ok and o.reason is None and o.attempts == 1
+
+
 def test_slurm_outcome_exit_code_completed_is_zero():
     assert slurm.outcome_to_exit_code(slurm.JobOutcome("COMPLETED", 0, "")) == 0
 
@@ -208,19 +253,94 @@ def test_slurm_wait_timeout_returns_124():
         assert slurm.wait(p, "123", timeout=5, poll=0) == 124
 
 
+def test_slurm_wait_preempted_without_requeue():
+    p = Profile(host="h", remote_dir="/r")
+    squeue_results = [
+        subprocess.CompletedProcess([], 0, "RUNNING\n", ""),
+        subprocess.CompletedProcess([], 0, "", ""),
+    ]
+    sacct_result = subprocess.CompletedProcess([], 0, "PREEMPTED|0:15|Priority\n", "")
+    with (
+        patch("rcc.slurm.run_remote_capture", side_effect=squeue_results + [sacct_result]),
+        patch("rcc.slurm.time.sleep"),
+    ):
+        assert slurm.wait(p, "123") == slurm.PREEMPTED_EXIT_CODE
+
+
+def test_slurm_wait_requeued_job_keeps_waiting_then_succeeds():
+    # RUNNING -> PENDING (requeued after preemption, still in squeue) -> gone.
+    p = Profile(host="h", remote_dir="/r")
+    squeue_results = [
+        subprocess.CompletedProcess([], 0, "RUNNING\n", ""),
+        subprocess.CompletedProcess([], 0, "PENDING\n", ""),
+        subprocess.CompletedProcess([], 0, "", ""),
+    ]
+    sacct_result = subprocess.CompletedProcess(
+        [], 0, "PREEMPTED|0:15|Priority\nCOMPLETED|0:0|None\n", ""
+    )
+    with (
+        patch("rcc.slurm.run_remote_capture", side_effect=squeue_results + [sacct_result]) as cap,
+        patch("rcc.slurm.time.sleep"),
+    ):
+        result = slurm.wait_outcome(p, "123")
+    assert result.exit_code == 0 and not result.timed_out
+    assert result.outcome.preempted_count == 1
+    assert "-X" in cap.call_args.args[1]
+
+
+def test_slurm_wait_outcome_on_state_has_no_outcome():
+    p = Profile(host="h", remote_dir="/r")
+    running = subprocess.CompletedProcess([], 0, "RUNNING\n", "")
+    with patch("rcc.slurm.run_remote_capture", return_value=running):
+        result = slurm.wait_outcome(p, "123", on="RUNNING")
+    assert result == slurm.WaitResult(0, None)
+
+
 def test_cli_job_wait_propagates_nonzero(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.wait", return_value=2):
+    failed = slurm.WaitResult(2, slurm.JobOutcome("FAILED", 2, ""))
+    with patch("rcc.slurm.wait_outcome", return_value=failed):
         result = runner.invoke(app, ["job", "wait", "9"])
         assert result.exit_code == 2
+        assert "State=FAILED" in result.output and "exit code 2" in result.output
 
 
 def test_cli_job_wait_success(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.wait", return_value=0) as fn:
+    with patch("rcc.slurm.wait_outcome", return_value=slurm.WaitResult(0, None)) as fn:
         result = runner.invoke(app, ["job", "wait", "9", "--on", "RUNNING"])
         assert result.exit_code == 0, result.output
         assert fn.call_args.kwargs["on"] == "RUNNING"
+
+
+def test_cli_job_wait_preempted_exit_code_and_hint(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    preempted = slurm.JobOutcome("PREEMPTED", 0, "", signal=15, reason="Priority")
+    result = slurm.WaitResult(slurm.PREEMPTED_EXIT_CODE, preempted)
+    with patch("rcc.slurm.wait_outcome", return_value=result):
+        invoked = runner.invoke(app, ["job", "wait", "9"])
+    assert invoked.exit_code == slurm.PREEMPTED_EXIT_CODE == 125
+    assert "preempted" in invoked.output and "Reason=Priority" in invoked.output
+    assert "--requeue" in invoked.output  # the hint
+
+
+def test_cli_job_wait_requeued_note_goes_to_stderr(rcc_project: Path, monkeypatch):
+    # Preempted twice, then COMPLETED: exit 0, stdout stays clean for wrappers.
+    monkeypatch.chdir(rcc_project)
+    outcome = slurm.JobOutcome("COMPLETED", 0, "", preempted_count=2, attempts=3)
+    with patch("rcc.slurm.wait_outcome", return_value=slurm.WaitResult(0, outcome)):
+        invoked = runner.invoke(app, ["job", "wait", "9"])
+    assert invoked.exit_code == 0, invoked.output
+    assert invoked.stdout == ""
+    assert "preempted 2x" in invoked.stderr
+
+
+def test_cli_job_wait_timeout_message(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.wait_outcome", return_value=slurm.WaitResult(124, None, timed_out=True)):
+        invoked = runner.invoke(app, ["job", "wait", "9", "--timeout", "30"])
+    assert invoked.exit_code == 124
+    assert "timed out after 30s" in invoked.output
 
 
 # ------------------------------- job list/status --json --------------------- #

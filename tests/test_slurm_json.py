@@ -148,6 +148,27 @@ def test_enrich_garbage_exitcode_yields_none():
 def test_enrich_no_state_field():
     row = slurm._enrich({"JobID": "1"})
     assert "ok" not in row
+    assert "preempted" not in row
+
+
+def test_enrich_preempted_flag():
+    # A preempted row: ExitCode is 0:15 (killed by SIGTERM), ok False, preempted True.
+    row = slurm._enrich(
+        {"JobID": "7", "State": "PREEMPTED", "ExitCode": "0:15", "Reason": "Priority"}
+    )
+    assert row["preempted"] is True
+    assert row["ok"] is False
+    assert row["signal"] == 15
+
+
+def test_enrich_preempted_false_otherwise():
+    assert slurm._enrich({"State": "COMPLETED", "ExitCode": "0:0"})["preempted"] is False
+    assert slurm._enrich({"State": "CANCELLED by 1000", "ExitCode": "0:9"})["preempted"] is False
+
+
+def test_parse_exit_code_field_tolerates_missing_signal():
+    assert slurm._parse_exit_code_field("3") == (3, None)
+    assert slurm._parse_exit_code_field("") == (None, None)
 
 
 # ------------------------------- SSH-backed ops ----------------------------- #

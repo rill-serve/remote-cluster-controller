@@ -155,6 +155,18 @@ def cancel(profile: Profile, job_id: str) -> int:
 # State machines are sticky; treat anything *not* explicitly successful as a
 # failure for exit-code purposes. Slurm states are uppercase; we match prefixes.
 _OK_STATES = ("COMPLETED",)
+# A job that lost its allocation to a higher-priority one. sacct records one
+# PREEMPTED allocation row per preemption; with --requeue (or the partition's
+# PreemptMode=requeue) the next row is the retry. Prefix match: sacct may append
+# detail to some states (e.g. "CANCELLED by 1000").
+_PREEMPTED_PREFIX = "PREEMPTED"
+
+# rcc exit code for "the job was preempted and *not* requeued" — the job is gone
+# and needs a resubmit. Kept distinct from 0 (ok), 124 (wait timeout), 127 (Slurm
+# missing) and the job's own exit code so a wrapper can resubmit on exactly this
+# condition. GNU timeout(1) reserves 125 only for its own internal failure, so a
+# collision is practically nil.
+PREEMPTED_EXIT_CODE = 125
 
 
 @dataclass(frozen=True)
@@ -162,10 +174,19 @@ class JobOutcome:
     state: str | None
     exit_code: int | None  # raw numeric portion of sacct ExitCode (before ':'N)
     raw: str
+    signal: int | None = None  # the ':N' portion — the signal that ended the job, if any
+    reason: str | None = None  # sacct Reason (Priority, Preempted, None, ...)
+    preempted_count: int = 0  # PREEMPTED attempts before this (final) one
+    attempts: int = 1  # allocation rows sacct returned (requeues + 1)
 
     @property
     def ok(self) -> bool:
         return self.state in _OK_STATES
+
+    @property
+    def preempted(self) -> bool:
+        """The *final* attempt was preempted, i.e. the job was not requeued."""
+        return self.state is not None and self.state.startswith(_PREEMPTED_PREFIX)
 
 
 def squeue_state_argv(job_id: str) -> list[str]:
@@ -175,40 +196,126 @@ def squeue_state_argv(job_id: str) -> list[str]:
 
 
 def sacct_outcome_argv(job_id: str) -> list[str]:
-    """Parsable, no-header, |-separated State|ExitCode for a finished job."""
-    return ["sacct", "-j", job_id, "-n", "-P", "--format=State,ExitCode"]
+    """One row per *allocation attempt* of ``job_id``, no header, ``|``-separated.
+
+    ``-X`` (``--allocations``) drops the ``.batch``/``.extern`` step rows so
+    every line is an attempt of the job itself. A requeued job gets one row per
+    attempt in chronological order, so the *last* row is the final outcome and
+    the PREEMPTED rows before it count the preemptions. ``Reason`` is carried
+    for diagnostics (``Priority``/``Preempted`` on a preempted row).
+    """
+    return ["sacct", "-X", "-j", job_id, "-n", "-P", "--format=State,ExitCode,Reason"]
+
+
+def _parse_exit_code_field(value: str) -> tuple[int | None, int | None]:
+    """Split a Slurm ``ExitCode`` of the form ``RETURN:SIGNAL`` into ints.
+
+    Tolerates a bare ``RETURN`` (no signal portion). Anything else is (None, None).
+    """
+    value = value.strip()
+    if not value:
+        return None, None
+    ret_part, _, sig_part = value.partition(":")
+    try:
+        return int(ret_part), int(sig_part) if sig_part else None
+    except ValueError:
+        return None, None
 
 
 def parse_outcome(output: str) -> JobOutcome:
-    """Parse the first data line of sacct into a JobOutcome (defensive)."""
+    """Parse ``sacct -X -n -P --format=State,ExitCode,Reason`` into a JobOutcome.
+
+    Takes the **last** allocation row — the final attempt — so a job that was
+    preempted, requeued and then COMPLETED is a success (with ``preempted_count``
+    telling how many times it was preempted on the way). The older two-column
+    ``State|ExitCode`` output still parses (``reason`` is optional).
+    """
+    rows: list[tuple[str, int | None, int | None, str | None, str]] = []
     for raw in output.splitlines():
         line = raw.strip()
         if not line:
             continue
-        parts = line.split("|")
-        state = parts[0].strip() if parts else ""
-        exit_code = None
-        if len(parts) > 1:
-            num = parts[1].strip().split(":", 1)[0]
-            try:
-                exit_code = int(num)
-            except ValueError:
-                exit_code = None
-        return JobOutcome(state=state or None, exit_code=exit_code, raw=line)
-    return JobOutcome(state=None, exit_code=None, raw="")
+        parts = [c.strip() for c in line.split("|")]
+        state = parts[0] if parts else ""
+        exit_code, signal = _parse_exit_code_field(parts[1]) if len(parts) > 1 else (None, None)
+        reason = parts[2] if len(parts) > 2 and parts[2] and parts[2] != "None" else None
+        rows.append((state, exit_code, signal, reason, line))
+    if not rows:
+        return JobOutcome(state=None, exit_code=None, raw="")
+    state, exit_code, signal, reason, line = rows[-1]
+    preempted_count = sum(1 for r in rows[:-1] if r[0].startswith(_PREEMPTED_PREFIX))
+    return JobOutcome(
+        state=state or None,
+        exit_code=exit_code,
+        raw=line,
+        signal=signal,
+        reason=reason,
+        preempted_count=preempted_count,
+        attempts=len(rows),
+    )
 
 
 def outcome_to_exit_code(outcome: JobOutcome) -> int:
     """Map a finished job's outcome to an rcc exit code.
 
-    A COMPLETED job is 0; otherwise prefer the recorded numeric exit code, then a
-    non-zero sentinel (1) so a wrapper's submit->wait loop sees the failure.
+    0 for COMPLETED — even if it was preempted and requeued on the way (see
+    ``preempted_count``). :data:`PREEMPTED_EXIT_CODE` if the *final* attempt was
+    preempted: the job is gone and needs a resubmit. Otherwise the job's recorded
+    exit code. A job killed by a signal shows ``0:SIG`` in sacct (``ExitCode`` is
+    ``RETURN:SIGNAL``), so a bare 0 is *not* success when a signal is present —
+    it maps to the shell's ``128+SIG`` convention.
     """
     if outcome.ok:
         return 0
-    if outcome.exit_code is not None:
+    if outcome.preempted:
+        return PREEMPTED_EXIT_CODE
+    if outcome.exit_code:
         return outcome.exit_code
+    if outcome.signal:
+        return 128 + outcome.signal
     return 1
+
+
+@dataclass(frozen=True)
+class WaitResult:
+    """What ``job wait`` concluded: an exit code plus the outcome behind it."""
+
+    exit_code: int
+    outcome: JobOutcome | None  # None while the job is still in the queue (--on / timeout)
+    timed_out: bool = False
+
+
+def wait_outcome(
+    profile: Profile,
+    job_id: str,
+    *,
+    on: str | None = None,
+    timeout: float | None = None,
+    poll: float = 5.0,
+) -> WaitResult:
+    """Block until ``job_id`` leaves the queue (or reaches state ``on``).
+
+    A requeued job reappears as PENDING in squeue, so the poll naturally keeps
+    waiting across preemptions; only the final sacct classification matters.
+    ``exit_code`` follows :func:`outcome_to_exit_code` once the job is gone, 0 if
+    ``on`` was reached, 124 (``timed_out``) if ``timeout`` elapses first — the
+    ``timeout(1)`` convention.
+    """
+    deadline = time.monotonic() + timeout if timeout is not None else None
+    while True:
+        result = run_remote_capture(profile, squeue_state_argv(job_id))
+        states = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if on is not None and any(s == on for s in states):
+            return WaitResult(exit_code=0, outcome=None)
+        if not states:
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            return WaitResult(exit_code=124, outcome=None, timed_out=True)
+        time.sleep(poll)
+    # Job has left the queue: classify the final state via sacct.
+    sacct = run_remote_capture(profile, sacct_outcome_argv(job_id))
+    outcome = parse_outcome(sacct.stdout)
+    return WaitResult(exit_code=outcome_to_exit_code(outcome), outcome=outcome)
 
 
 def wait(
@@ -219,28 +326,45 @@ def wait(
     timeout: float | None = None,
     poll: float = 5.0,
 ) -> int:
-    """Block until ``job_id`` leaves the queue (or reaches state ``on``).
+    """Exit-code view of :func:`wait_outcome`: 0 if the job COMPLETED, the job's
+    recorded exit code (or 1) on failure, :data:`PREEMPTED_EXIT_CODE` if it was
+    preempted without a requeue, 124 on timeout. Exits the wait early if ``on``
+    is reached."""
+    return wait_outcome(profile, job_id, on=on, timeout=timeout, poll=poll).exit_code
 
-    Returns an rcc exit code: 0 if the job COMPLETED, the job's recorded exit
-    code (or 1) otherwise. Exits the wait early if ``on`` is reached. Returns
-    124 on timeout (mirroring the ``timeout(1)`` convention).
-    """
-    deadline = time.monotonic() + timeout if timeout is not None else None
-    while True:
-        result = run_remote_capture(profile, squeue_state_argv(job_id))
-        states = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-        in_queue = bool(states)
-        if on is not None and any(s == on for s in states):
-            return 0
-        if not in_queue:
-            break
-        if deadline is not None and time.monotonic() >= deadline:
-            return 124
-        time.sleep(poll)
-    # Job has left the queue: classify the final state via sacct.
-    sacct = run_remote_capture(profile, sacct_outcome_argv(job_id))
-    outcome = parse_outcome(sacct.stdout)
-    return outcome_to_exit_code(outcome)
+
+# ---- what to say about an outcome (pure; shared by `job wait` and retries) ----
+
+
+def requeue_note(job_id: str, outcome: JobOutcome) -> str | None:
+    """The stderr note for a job that was preempted and requeued on its way to
+    its final state — None if it never was preempted."""
+    if not outcome.preempted_count:
+        return None
+    return (
+        f"job {job_id} was preempted {outcome.preempted_count}x and requeued "
+        f"before finishing (State={outcome.state})"
+    )
+
+
+def describe_failure(job_id: str, outcome: JobOutcome | None) -> str:
+    """Human-readable reason for a non-zero :func:`wait_outcome` exit code."""
+    if outcome is None:
+        return f"job {job_id} did not complete successfully"
+    if outcome.state is None:
+        return f"job {job_id} left the queue but sacct has no record of it"
+    if outcome.preempted:
+        detail = f" (Reason={outcome.reason})" if outcome.reason else ""
+        return (
+            f"job {job_id} was preempted{detail} and not requeued; "
+            "resubmit it, or pass --requeue so Slurm requeues it automatically"
+        )
+    detail = f"State={outcome.state}"
+    if outcome.signal:
+        detail += f", killed by signal {outcome.signal}"
+    elif outcome.exit_code:
+        detail += f", exit code {outcome.exit_code}"
+    return f"job {job_id} did not complete successfully ({detail})"
 
 
 # --------------------------------------------------------------------------- #
@@ -295,21 +419,13 @@ def parse_rows(output: str, fields: list[str] | None = None) -> list[dict[str, s
     return rows
 
 
-def _parse_exit_code_field(value: str) -> tuple[int | None, int | None]:
-    """Split a Slurm ``ExitCode`` of the form ``RETURN:SIGNAL`` into ints."""
-    try:
-        ret_part, sig_part = value.split(":", 1)
-        return int(ret_part), int(sig_part)
-    except (ValueError, IndexError):
-        return None, None
-
-
 def _enrich(row: dict[str, str]) -> dict[str, object]:
     """Augment a raw parsed row with derived, wrapper-friendly fields.
 
-    Adds ``exit_code``/``signal`` (parsed from ``ExitCode``) and ``ok`` (bool,
-    from ``State``) when the source fields are present. Leaves all original
-    fields intact so consumers keep the raw text too.
+    Adds ``exit_code``/``signal`` (parsed from ``ExitCode``), ``ok`` (bool, from
+    ``State``) and ``preempted`` (bool: the row's State is PREEMPTED) when the
+    source fields are present. Leaves all original fields intact so consumers
+    keep the raw text too.
     """
     out: dict[str, object] = dict(row)
     ec = row.get("ExitCode")
@@ -320,6 +436,7 @@ def _enrich(row: dict[str, str]) -> dict[str, object]:
     state = row.get("State")
     if state:
         out["ok"] = state in _OK_STATES
+        out["preempted"] = state.startswith(_PREEMPTED_PREFIX)
     return out
 
 

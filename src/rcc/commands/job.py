@@ -150,13 +150,23 @@ def wait(
     """Block until a Slurm job finishes (or reaches --on STATE).
 
     Exits 0 on COMPLETED (or when ``--on`` is reached), the job's exit code on
-    failure, 124 on timeout (issue #2 P2). Pairs with ``job submit`` to close
-    the submit->monitor loop without ``sbatch --wait``'s minutes-long silence.
+    failure, 125 if the job was preempted and not requeued, 124 on timeout
+    (issue #2 P2). A job that was preempted and *did* get requeued keeps the
+    same JOBID and is waited on across attempts; a note on stderr records how
+    many times it was preempted. Pairs with ``job submit`` to close the
+    submit->monitor loop without ``sbatch --wait``'s minutes-long silence.
     """
     resolved = _resolve(profile, host, remote_dir)
-    code = slurm.wait(resolved, job_id, on=on, timeout=timeout)
-    if code != 0:
-        raise RemoteError(f"job {job_id} did not complete successfully", exit_code=code)
+    result = slurm.wait_outcome(resolved, job_id, on=on, timeout=timeout)
+    outcome = result.outcome
+    if outcome is not None:
+        note = slurm.requeue_note(job_id, outcome)
+        if note:
+            typer.echo(note, err=True)
+    if result.timed_out:
+        raise RemoteError(f"timed out after {timeout:g}s waiting for job {job_id}", exit_code=124)
+    if result.exit_code != 0:
+        raise RemoteError(slurm.describe_failure(job_id, outcome), exit_code=result.exit_code)
 
 
 def _split_env(item: str) -> tuple[str, str]:
