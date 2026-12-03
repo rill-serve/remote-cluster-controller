@@ -17,44 +17,45 @@ runner = CliRunner()
 # ------------------------------- run --result-json -------------------------- #
 
 
-def test_run_result_json_writes_tee_result(rcc_project: Path, monkeypatch):
+def test_run_result_json_writes_tee_result(fake_remote, rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
     completed = subprocess.CompletedProcess(
         args=["x"], returncode=0, stdout="hello\n", stderr="warn\n"
     )
-    with patch("rcc.ssh.run_remote_tee", return_value=completed) as tee_fn:
-        out = rcc_project / "r.json"
-        result = runner.invoke(app, ["run", "--result-json", str(out), "--", "echo", "hi"])
-        assert result.exit_code == 0, result.output
-        # tee path used (not plain run_remote)
-        assert tee_fn.call_args.kwargs["script"] is None
-        payload = json.loads(out.read_text())
-        assert payload["returncode"] == 0
-        assert payload["stdout"] == "hello\n"
-        assert payload["stderr"] == "warn\n"
-        assert payload["command"] == ["echo", "hi"]
+    fake_remote.replies(completed)
+    out = rcc_project / "r.json"
+    result = runner.invoke(app, ["run", "--result-json", str(out), "--", "echo", "hi"])
+    assert result.exit_code == 0, result.output
+    # tee path used (not plain run_remote)
+    assert fake_remote.last.script is None
+    payload = json.loads(out.read_text())
+    assert payload["returncode"] == 0
+    assert payload["stdout"] == "hello\n"
+    assert payload["stderr"] == "warn\n"
+    assert payload["command"] == ["echo", "hi"]
 
 
-def test_run_result_json_propagates_nonzero_and_still_writes(rcc_project: Path, monkeypatch):
+def test_run_result_json_propagates_nonzero_and_still_writes(
+    fake_remote, rcc_project: Path, monkeypatch
+):
     monkeypatch.chdir(rcc_project)
     completed = subprocess.CompletedProcess(args=["x"], returncode=3, stdout="", stderr="boom")
-    with patch("rcc.ssh.run_remote_tee", return_value=completed):
-        out = rcc_project / "r.json"
-        result = runner.invoke(app, ["run", "--result-json", str(out), "--", "false"])
-        assert result.exit_code == 3
-        payload = json.loads(out.read_text())
-        assert payload["returncode"] == 3
+    fake_remote.replies(completed)
+    out = rcc_project / "r.json"
+    result = runner.invoke(app, ["run", "--result-json", str(out), "--", "false"])
+    assert result.exit_code == 3
+    payload = json.loads(out.read_text())
+    assert payload["returncode"] == 3
 
 
 # ------------------------------- run --detach ------------------------------- #
 
 
-def test_run_detach_launches_bg_and_does_not_run_foreground(rcc_project: Path, monkeypatch):
+def test_run_detach_launches_bg_and_does_not_run_foreground(
+    rcc_project: Path, monkeypatch, fake_remote
+):
     monkeypatch.chdir(rcc_project)
-    with (
-        patch("rcc.commands.run.bg.start", return_value="sweep-3") as start_fn,
-        patch("rcc.ssh.run_remote") as run_fn,
-    ):
+    with patch("rcc.commands.run.bg.start", return_value="sweep-3") as start_fn:
         result = runner.invoke(
             app, ["run", "--detach", "--name", "sweep.3", "--", "python", "t.py"]
         )
@@ -63,7 +64,7 @@ def test_run_detach_launches_bg_and_does_not_run_foreground(rcc_project: Path, m
         start_fn.assert_called_once()
         assert start_fn.call_args.args[2] == ["python", "t.py"]
         assert start_fn.call_args.kwargs["script"] is None
-        run_fn.assert_not_called()
+    assert len(fake_remote) == 0  # detached: nothing ran in the foreground
 
 
 def test_run_detach_layers_env_and_passes_script(rcc_project: Path, monkeypatch):

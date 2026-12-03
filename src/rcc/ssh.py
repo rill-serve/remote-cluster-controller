@@ -497,19 +497,19 @@ def ensure_remote_dir(profile: Profile) -> None:
 
 
 def ensure_remote_path(profile: Profile, remote_path: str) -> None:
-    """Create an arbitrary remote directory path (for scoped syncs)."""
-    if _primary_available():
-        _ensure_control_dir(profile)
-        cmd = f"mkdir -p -- {shlex.quote(remote_path)}"
-        full = build_ssh_args(profile, mode="run", tty=False) + [_bash_lc_arg(cmd)]
-        result = subprocess.run(full)
-        if result.returncode != 0:
-            raise RemoteError(
-                f"failed to create remote dir {remote_path}", exit_code=result.returncode
-            )
+    """Create an arbitrary remote directory path (for scoped syncs).
+
+    Goes through :func:`run_remote` like everything else, with ``cwd="/"``: the
+    default working directory is ``remote_dir``, which may be the very directory
+    this call is creating.
+    """
+    if not _primary_available():
+        log.warning("ssh not on PATH; using paramiko fallback")
+        _paramiko_ensure_remote_dir(profile, path=remote_path)
         return
-    log.warning("ssh not on PATH; using paramiko fallback")
-    _paramiko_ensure_remote_dir(profile, path=remote_path)
+    code = run_remote(profile, ["mkdir", "-p", "--", remote_path], cwd="/")
+    if code != 0:
+        raise RemoteError(f"failed to create remote dir {remote_path}", exit_code=code)
 
 
 def mux_check(profile: Profile, *, include_user: bool = False) -> bool:

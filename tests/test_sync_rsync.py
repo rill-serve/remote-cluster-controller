@@ -287,19 +287,11 @@ def test_scoped_push_requires_rsync(rcc_project: Path, monkeypatch):
             )
 
 
-def test_whole_push_threads_keep_remote_and_mirror(rcc_project: Path, monkeypatch):
+def test_whole_push_threads_keep_remote_and_mirror(
+    rcc_project: Path, monkeypatch, fake_remote, fake_rsync
+):
     monkeypatch.chdir(rcc_project)
-    captured = {}
-
-    def fake_dry_run(argv):
-        captured["argv"] = argv
-        return DryRunSummary()
-
-    with (
-        patch("rcc.sync.shutil.which", side_effect=lambda n: f"/usr/bin/{n}"),
-        patch("rcc.ssh.ensure_remote_dir"),
-        patch("rcc._rsync.run_rsync_dry_run", side_effect=fake_dry_run),
-    ):
+    with patch("rcc.sync.shutil.which", side_effect=lambda n: f"/usr/bin/{n}"):
         push(
             project_dir=rcc_project,
             profile=make_profile(keep_remote=["cache/"]),
@@ -308,7 +300,7 @@ def test_whole_push_threads_keep_remote_and_mirror(rcc_project: Path, monkeypatc
             mirror=True,
             keep_remote=["logs/"],
         )
-    argv = captured["argv"]
+    argv = fake_rsync.calls[0]  # the dry run; remote_dir was ensured via fake_remote
     assert "--delete-excluded" in argv
     # both profile-level and CLI keep_remote apply
     assert "--filter=protect cache/" in argv

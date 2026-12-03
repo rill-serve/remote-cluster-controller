@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from typer.testing import CliRunner
@@ -507,20 +506,14 @@ def test_q_ps_merged_view_tags_rows_with_their_backend(monkeypatch: pytest.Monke
     assert "local" in result.output and "train" in result.output
 
 
-def test_remote_failures_keep_their_exit_code():
+def test_remote_failures_keep_their_exit_code(fake_remote):
     # squeue/sbatch failures are *remote* errors: their code must propagate, never
     # be flattened to the usage-error code 2 (regression guard for the UsageError split).
     profile = make_profile()
-    failed = completed(stderr="boom\n", code=7)
-    with (
-        patch("rcc.ssh.run_remote_capture", return_value=failed),
-        pytest.raises(RemoteError) as query_error,
-    ):
+    fake_remote.replies(completed(stderr="boom\n", code=7), completed(stderr="boom\n", code=7))
+    with pytest.raises(RemoteError) as query_error:
         slurm_queue._query(profile, "true", "squeue")
-    with (
-        patch("rcc.ssh.run_remote_capture", return_value=failed),
-        pytest.raises(RemoteError) as add_error,
-    ):
+    with pytest.raises(RemoteError) as add_error:
         slurm_queue.add(profile, spec())
     assert query_error.value.exit_code == 7
     assert add_error.value.exit_code == 7

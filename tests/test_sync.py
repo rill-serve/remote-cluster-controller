@@ -114,12 +114,8 @@ def test_plan_pull_transfers_applies_ignore(tmp_path: Path):
     assert [plan.relative_path for plan in plans] == ["keep.txt"]
 
 
-def test_push_prefers_rsync_when_available(rcc_project: Path):
-    with (
-        patch("rcc.sync.shutil.which", side_effect=lambda name: f"/usr/bin/{name}"),
-        patch("rcc.ssh.ensure_remote_dir") as ensure,
-        patch("rcc._rsync.run_rsync") as run_r,
-    ):
+def test_push_prefers_rsync_when_available(rcc_project: Path, fake_remote, fake_rsync):
+    with patch("rcc.sync.shutil.which", side_effect=lambda name: f"/usr/bin/{name}"):
         push(
             project_dir=rcc_project,
             profile=make_profile(),
@@ -127,9 +123,9 @@ def test_push_prefers_rsync_when_available(rcc_project: Path):
             delete=False,
             extra_excludes=[],
         )
-        ensure.assert_called_once()
-        run_r.assert_called_once()
-        assert run_r.call_args.args[0][0] == "rsync"
+    # exactly one remote call (mkdir -p of remote_dir) and one rsync invocation
+    assert len(fake_remote) == 1 and fake_remote.argv()[0] == "mkdir"
+    assert len(fake_rsync.calls) == 1 and fake_rsync.calls[0][0] == "rsync"
 
 
 def test_push_falls_back_when_rsync_missing(rcc_project: Path):

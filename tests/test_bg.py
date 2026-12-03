@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from subprocess import CompletedProcess
 from unittest.mock import patch
 
 import pytest
@@ -115,20 +114,16 @@ def test_parse_sessions_empty():
 # ------------------------------- exists ------------------------------------- #
 
 
-def test_exists_builds_session_or_log_probe():
-    p = make_profile()
-    with patch("rcc.ssh.run_remote_capture") as run:
-        run.return_value.returncode = 0
-        assert bg.exists(p, "run1") is True
-    script = run.call_args.kwargs["script"]
+def test_exists_builds_session_or_log_probe(fake_remote):
+    assert bg.exists(make_profile(), "run1") is True
+    script = fake_remote.last.script
     assert "tmux has-session -t rcc-run1" in script
     assert "test -e /srv/app/.rcc-runs/run1.log" in script
 
 
-def test_exists_false_when_neither_session_nor_log():
-    with patch("rcc.ssh.run_remote_capture") as run:
-        run.return_value.returncode = 1
-        assert bg.exists(make_profile(), "run1") is False
+def test_exists_false_when_neither_session_nor_log(fake_remote):
+    fake_remote.reply(code=1)
+    assert bg.exists(make_profile(), "run1") is False
 
 
 # ------------------------------- misc argv ---------------------------------- #
@@ -151,72 +146,58 @@ def test_has_kill_attach_log_argv_use_session_name():
 # ------------------------------- ssh-backed ops ----------------------------- #
 
 
-def test_ensure_tmux_ok():
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
+def test_ensure_tmux_ok(fake_remote):
+    bg.ensure_tmux(make_profile(host="node"))  # default reply is exit 0
+    assert fake_remote.argv() == ["command", "-v", "tmux"]
+
+
+def test_ensure_tmux_raises_when_missing(fake_remote):
+    fake_remote.reply(code=1)  # `command -v tmux` exits 1 silently
+    with pytest.raises(RemoteError) as ei:
         bg.ensure_tmux(make_profile(host="node"))
+    assert ei.value.exit_code == 127
+    assert "tmux" in str(ei.value)
 
 
-def test_ensure_tmux_raises_when_missing():
-    with patch("rcc.ssh.run_remote_capture", return_value=CompletedProcess([], 1, "", "")):
-        with pytest.raises(RemoteError) as ei:
-            bg.ensure_tmux(make_profile(host="node"))
-        assert ei.value.exit_code == 127
-        assert "tmux" in str(ei.value)
-
-
-def test_ensure_tmux_surfaces_ssh_failure():
-    result = CompletedProcess([], 255, "", "Permission denied (publickey).")
-    with patch("rcc.ssh.run_remote_capture", return_value=result):
-        with pytest.raises(RemoteError, match="Permission denied") as error:
-            bg.ensure_tmux(make_profile(host="node"))
+def test_ensure_tmux_surfaces_ssh_failure(fake_remote):
+    fake_remote.reply(stderr="Permission denied (publickey).", code=255)
+    with pytest.raises(RemoteError, match="Permission denied") as error:
+        bg.ensure_tmux(make_profile(host="node"))
     assert error.value.exit_code == 255
 
 
-def test_start_returns_sanitized_name():
-    with patch("rcc.bg.ensure_tmux"), patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        name = bg.start(make_profile(), "sweep.3", ["python", "t.py"])
-        assert name == "sweep-3"
-        sent = cap.call_args.args[1]
-        assert sent[0] == "tmux"
-        assert "rcc-sweep-3" in sent
+def test_start_returns_sanitized_name(fake_remote):
+    name = bg.start(make_profile(), "sweep.3", ["python", "t.py"])
+    assert name == "sweep-3"
+    assert fake_remote.argv()[0] == "tmux" and "rcc-sweep-3" in fake_remote.argv()
 
 
-def test_start_raises_on_tmux_failure():
-    with patch("rcc.bg.ensure_tmux"), patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 1
-        cap.return_value.stderr = "duplicate session: rcc-x"
-        with pytest.raises(RemoteError, match="duplicate session"):
-            bg.start(make_profile(), "x", ["true"])
+def test_start_raises_on_tmux_failure(fake_remote):
+    fake_remote.reply(stderr="duplicate session: rcc-x", code=1)
+    with pytest.raises(RemoteError, match="duplicate session"):
+        bg.start(make_profile(), "x", ["true"])
 
 
-def test_has_session_true_false():
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        assert bg.has_session(make_profile(), "r") is True
-        cap.return_value.returncode = 1
-        assert bg.has_session(make_profile(), "r") is False
+def test_has_session_true_false(fake_remote):
+    assert bg.has_session(make_profile(), "r") is True
+    fake_remote.reply(code=1)
+    assert bg.has_session(make_profile(), "r") is False
+    assert all(c.argv[:2] == ["tmux", "has-session"] for c in fake_remote.calls)
 
 
-def test_read_status_parses_int():
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        cap.return_value.stdout = "42"
-        assert bg.read_status(make_profile(), "r") == 42
+def test_read_status_parses_int(fake_remote):
+    fake_remote.reply(stdout="42")
+    assert bg.read_status(make_profile(), "r") == 42
 
 
-def test_read_status_missing_returns_none():
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 1  # cat failed (no status file)
-        assert bg.read_status(make_profile(), "r") is None
+def test_read_status_missing_returns_none(fake_remote):
+    fake_remote.reply(code=1)  # cat failed (no status file)
+    assert bg.read_status(make_profile(), "r") is None
 
 
-def test_read_status_garbage_returns_none():
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        cap.return_value.stdout = "not-a-number"
-        assert bg.read_status(make_profile(), "r") is None
+def test_read_status_garbage_returns_none(fake_remote):
+    fake_remote.reply(stdout="not-a-number")
+    assert bg.read_status(make_profile(), "r") is None
 
 
 def test_wait_returns_status_when_session_ends():

@@ -37,18 +37,19 @@ def test_cli_job_list_json_empty(rcc_project: Path, monkeypatch):
         assert json.loads(result.output) == []
 
 
-def test_cli_job_list_start_text_mode_includes_estimate(rcc_project: Path, monkeypatch):
+def test_cli_job_list_start_text_mode_includes_estimate(
+    rcc_project: Path, monkeypatch, fake_remote
+):
     monkeypatch.chdir(rcc_project)
     queue = "12|train|gpu|PENDING|0:00||Priority|1:30|Unknown||a|16:00|1"
     estimate = "12|18:00"
-    results = [
-        subprocess.CompletedProcess([], 0, row.replace("|", "\x1f"), "")
-        for row in (queue, estimate)
-    ]
-    with (
-        patch("rcc.ssh.run_remote_capture", side_effect=results),
-    ):
-        result = runner.invoke(app, ["job", "list", "--start"])
+    fake_remote.replies(
+        *[
+            subprocess.CompletedProcess([], 0, row.replace("|", "\x1f"), "")
+            for row in (queue, estimate)
+        ]
+    )
+    result = runner.invoke(app, ["job", "list", "--start"])
     assert result.exit_code == 0, result.output
     assert result.output.splitlines() == [
         "JobID,Name,Partition,State,Time,NodeList,StartTime",

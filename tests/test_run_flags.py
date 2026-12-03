@@ -13,18 +13,17 @@ runner = CliRunner()
 # ------------------------------- run --env ---------------------------------- #
 
 
-def test_run_env_flag_threads_to_remote(rcc_project: Path, monkeypatch):
+def test_run_env_flag_threads_to_remote(fake_remote, rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
-        result = runner.invoke(
-            app, ["run", "--env", "EPOCHS=10", "--env", "X=a b", "--", "python", "t.py"]
-        )
-        assert result.exit_code == 0, result.output
-        assert run_fn.call_args.kwargs["env"] == {"EPOCHS": "10", "X": "a b"}
-        assert run_fn.call_args.args[1] == ["python", "t.py"]
+    result = runner.invoke(
+        app, ["run", "--env", "EPOCHS=10", "--env", "X=a b", "--", "python", "t.py"]
+    )
+    assert result.exit_code == 0, result.output
+    assert fake_remote.last.env == {"EPOCHS": "10", "X": "a b"}
+    assert fake_remote.argv() == ["python", "t.py"]
 
 
-def test_run_env_layers_over_profile_defaults(tmp_path: Path, monkeypatch):
+def test_run_env_layers_over_profile_defaults(fake_remote, tmp_path: Path, monkeypatch):
     project = tmp_path / "p"
     rcc = project / ".rcc"
     rcc.mkdir(parents=True)
@@ -33,14 +32,13 @@ def test_run_env_layers_over_profile_defaults(tmp_path: Path, monkeypatch):
     )
     (rcc / "rccignore").write_text("")
     monkeypatch.chdir(project)
-    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
-        result = runner.invoke(app, ["run", "--env", "B=20", "--env", "C=3", "--", "true"])
-        assert result.exit_code == 0, result.output
-        # CLI --env wins over profile env; profile defaults preserved otherwise
-        assert run_fn.call_args.kwargs["env"] == {"A": "1", "B": "20", "C": "3"}
+    result = runner.invoke(app, ["run", "--env", "B=20", "--env", "C=3", "--", "true"])
+    assert result.exit_code == 0, result.output
+    # CLI --env wins over profile env; profile defaults preserved otherwise
+    assert fake_remote.last.env == {"A": "1", "B": "20", "C": "3"}
 
 
-def test_run_env_file_is_loaded(tmp_path: Path, monkeypatch):
+def test_run_env_file_is_loaded(fake_remote, tmp_path: Path, monkeypatch):
     project = tmp_path / "p"
     rcc = project / ".rcc"
     rcc.mkdir(parents=True)
@@ -49,18 +47,16 @@ def test_run_env_file_is_loaded(tmp_path: Path, monkeypatch):
     env_file = tmp_path / "g.env"
     env_file.write_text('# comment\nFOO=bar\nexport BAZ="qu ux"\n')
     monkeypatch.chdir(project)
-    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
-        result = runner.invoke(app, ["run", "--env-file", str(env_file), "--", "true"])
-        assert result.exit_code == 0, result.output
-        assert run_fn.call_args.kwargs["env"] == {"FOO": "bar", "BAZ": "qu ux"}
+    result = runner.invoke(app, ["run", "--env-file", str(env_file), "--", "true"])
+    assert result.exit_code == 0, result.output
+    assert fake_remote.last.env == {"FOO": "bar", "BAZ": "qu ux"}
 
 
-def test_run_cwd_threads_through(rcc_project: Path, monkeypatch):
+def test_run_cwd_threads_through(fake_remote, rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
-        result = runner.invoke(app, ["run", "--cwd", "/srv/app/sub", "--", "ls"])
-        assert result.exit_code == 0, result.output
-        assert run_fn.call_args.kwargs["cwd"] == "/srv/app/sub"
+    result = runner.invoke(app, ["run", "--cwd", "/srv/app/sub", "--", "ls"])
+    assert result.exit_code == 0, result.output
+    assert fake_remote.last.cwd == "/srv/app/sub"
 
 
 def test_run_bad_env_value(rcc_project: Path, monkeypatch):
@@ -73,7 +69,7 @@ def test_run_bad_env_value(rcc_project: Path, monkeypatch):
 # ------------------------------- run --docker ------------------------------- #
 
 
-def test_run_docker_profile_threads_target_and_env(tmp_path: Path, monkeypatch):
+def test_run_docker_profile_threads_target_and_env(fake_remote, tmp_path: Path, monkeypatch):
     project = tmp_path / "p"
     rcc = project / ".rcc"
     rcc.mkdir(parents=True)
@@ -96,82 +92,79 @@ def test_run_docker_profile_threads_target_and_env(tmp_path: Path, monkeypatch):
     )
     (rcc / "rccignore").write_text("")
     monkeypatch.chdir(project)
-    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
-        result = runner.invoke(
-            app,
-            [
-                "run",
-                "--docker",
-                "--env",
-                "CLI=1",
-                "--docker-env",
-                "HF_HOME=/tmp/hf",
-                "--",
-                "python",
-                "train.py",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        assert run_fn.call_args.kwargs["env"] == {"WANDB_PROJECT": "base", "CLI": "1"}
-        target = run_fn.call_args.kwargs["docker"]
-        assert target.image == "img:cuda"
-        assert target.workdir == "/workspace"
-        assert target.gpus == "all"
-        assert target.mounts[0].source == "{remote_dir}"
-        assert target.env == {
-            "WANDB_PROJECT": "base",
-            "HF_HOME": "/tmp/hf",
-            "CLI": "1",
-        }
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--docker",
+            "--env",
+            "CLI=1",
+            "--docker-env",
+            "HF_HOME=/tmp/hf",
+            "--",
+            "python",
+            "train.py",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert fake_remote.last.env == {"WANDB_PROJECT": "base", "CLI": "1"}
+    target = fake_remote.last.docker
+    assert target.image == "img:cuda"
+    assert target.workdir == "/workspace"
+    assert target.gpus == "all"
+    assert target.mounts[0].source == "{remote_dir}"
+    assert target.env == {
+        "WANDB_PROJECT": "base",
+        "HF_HOME": "/tmp/hf",
+        "CLI": "1",
+    }
 
 
-def test_run_docker_image_override_implies_docker(rcc_project: Path, monkeypatch):
+def test_run_docker_image_override_implies_docker(fake_remote, rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
-        result = runner.invoke(
-            app,
-            [
-                "run",
-                "--docker-image",
-                "img",
-                "--docker-workdir",
-                "/app",
-                "--docker-mount",
-                "{remote_dir}:/app:ro",
-                "--docker-gpus",
-                "all",
-                "--docker-shm-size",
-                "8g",
-                "--docker-network",
-                "host",
-                "--",
-                "pytest",
-            ],
-        )
-        assert result.exit_code == 0, result.output
-        target = run_fn.call_args.kwargs["docker"]
-        assert target.image == "img"
-        assert target.workdir == "/app"
-        assert target.mounts[0].source == "{remote_dir}"
-        assert target.mounts[0].target == "/app"
-        assert target.mounts[0].mode == "ro"
-        assert target.gpus == "all"
-        assert target.shm_size == "8g"
-        assert target.network == "host"
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--docker-image",
+            "img",
+            "--docker-workdir",
+            "/app",
+            "--docker-mount",
+            "{remote_dir}:/app:ro",
+            "--docker-gpus",
+            "all",
+            "--docker-shm-size",
+            "8g",
+            "--docker-network",
+            "host",
+            "--",
+            "pytest",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    target = fake_remote.last.docker
+    assert target.image == "img"
+    assert target.workdir == "/app"
+    assert target.mounts[0].source == "{remote_dir}"
+    assert target.mounts[0].target == "/app"
+    assert target.mounts[0].mode == "ro"
+    assert target.gpus == "all"
+    assert target.shm_size == "8g"
+    assert target.network == "host"
 
 
-def test_run_docker_container_override(rcc_project: Path, monkeypatch):
+def test_run_docker_container_override(fake_remote, rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
-        result = runner.invoke(
-            app,
-            ["run", "--docker-container", "devbox", "--docker-workdir", "/w", "--", "python", "-V"],
-        )
-        assert result.exit_code == 0, result.output
-        target = run_fn.call_args.kwargs["docker"]
-        assert target.container == "devbox"
-        assert target.image is None
-        assert target.workdir == "/w"
+    result = runner.invoke(
+        app,
+        ["run", "--docker-container", "devbox", "--docker-workdir", "/w", "--", "python", "-V"],
+    )
+    assert result.exit_code == 0, result.output
+    target = fake_remote.last.docker
+    assert target.container == "devbox"
+    assert target.image is None
+    assert target.workdir == "/w"
 
 
 def test_run_docker_requires_target(rcc_project: Path, monkeypatch):
