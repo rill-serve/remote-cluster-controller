@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from rcc.config import (
+    DockerMount,
     DockerSpec,
     Profile,
     SlurmSpec,
@@ -11,6 +12,7 @@ from rcc.config import (
     get_field,
     load_config,
     profile_to_dict,
+    render_profile,
     resolve_profile,
     validate_gpu_lock,
 )
@@ -509,3 +511,63 @@ def test_queue_sbatch_options_must_be_strings(tmp_path: Path):
     )
     with pytest.raises(ConfigError, match="queue_sbatch_options must be an array of strings"):
         resolve_profile(project)
+
+
+# ------------------------------- render_profile ------------------------------ #
+
+
+def test_render_profile_skips_unset_and_empty():
+    out = render_profile(Profile(host="h", remote_dir="/r"))
+    assert out.splitlines() == [
+        "host = 'h'",
+        "remote_dir = '/r'",
+        "ssh_control_persist = '30m'",
+        "ssh_control_dir = '~/.ssh/controlmasters'",
+    ]
+    assert "slurm = {}" in render_profile(Profile(host="h", remote_dir="/r", slurm=SlurmSpec()))
+
+
+def test_render_profile_nested_dataclass_inline_then_dotted_collections():
+    profile = Profile(
+        host="h",
+        remote_dir="/r",
+        docker=DockerSpec(
+            image="img",
+            mounts=[DockerMount("/x", "/y", "ro")],
+            env={"HF_HOME": "/hf"},
+            args=["--ipc=host"],
+        ),
+        slurm=SlurmSpec(partition="preempt", requeue=True),
+    )
+    out = render_profile(profile)
+    assert "docker = { image='img', workdir='/workspace', args=['--ipc=host'], rm=True }" in out
+    assert "docker.mounts = [\n    { source='/x', target='/y', mode='ro' }\n]" in out
+    assert "docker.env = {\n    HF_HOME = '/hf'\n}" in out
+    assert "slurm = { partition='preempt', requeue=True }" in out  # None fields omitted
+
+
+def test_render_profile_shows_every_new_profile_field_without_code_changes():
+    # the fields the hand-written printer used to miss
+    profile = Profile(
+        host="h",
+        remote_dir="/r",
+        gpu_lock="/tmp/rcc-gpu{N}.lock",
+        deny_gpus=(2, 3),
+        queue_slots=2,
+        queue_backend="slurm",
+        queue_sbatch_options=("--time=4:00:00",),
+    )
+    out = render_profile(profile)
+    for line in (
+        "gpu_lock = '/tmp/rcc-gpu{N}.lock'",
+        "deny_gpus = [2, 3]",
+        "queue_slots = 2",
+        "queue_backend = 'slurm'",
+        "queue_sbatch_options = ['--time=4:00:00']",
+    ):
+        assert line in out
+
+
+def test_render_profile_env_is_sorted():
+    out = render_profile(Profile(host="h", remote_dir="/r", env={"B": "2", "A": "1"}))
+    assert out.endswith("env = {\n    A = '1'\n    B = '2'\n}")

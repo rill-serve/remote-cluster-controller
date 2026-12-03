@@ -473,6 +473,76 @@ def profile_to_dict(profile: Profile) -> dict[str, Any]:
     return dataclasses.asdict(profile)
 
 
+def render_profile(profile: Profile) -> str:
+    """Human-readable ``key = value`` lines for ``rcc config`` (text mode).
+
+    Data-driven over the dataclass fields, so a new profile field shows up
+    without touching this function. Rules: ``None`` and empty collections are
+    skipped; a nested dataclass prints as ``name = { field=<repr>, ... }`` (None
+    fields omitted, scalar lists inline) with its dicts and lists of dataclasses
+    on dotted lines (``docker.env``, ``docker.mounts``);
+    a dict prints sorted as ``name = {`` / ``    key = <repr>`` / ``}``; a list
+    of dataclasses as ``name = [`` / ``    { field=<repr>, ... }`` / ``]``; a list
+    or tuple of scalars as ``name = [...]``.
+    """
+    lines: list[str] = []
+    for fld in dataclasses.fields(profile):
+        _render_value(lines, fld.name, getattr(profile, fld.name))
+    return "\n".join(lines)
+
+
+def _render_value(lines: list[str], name: str, value: Any) -> None:
+    if value is None or value == () or value == [] or value == {}:
+        return
+    if _is_dataclass(value):
+        inline = {
+            f.name: getattr(value, f.name)
+            for f in dataclasses.fields(value)
+            if getattr(value, f.name) is not None and not _is_nested(getattr(value, f.name))
+        }
+        parts = ", ".join(f"{k}={_repr(v)}" for k, v in inline.items())
+        lines.append(f"{name} = {{ {parts} }}" if parts else f"{name} = {{}}")
+        for f in dataclasses.fields(value):
+            inner = getattr(value, f.name)
+            if _is_nested(inner):
+                _render_value(lines, f"{name}.{f.name}", inner)
+    elif isinstance(value, dict):
+        lines.append(f"{name} = {{")
+        for key in sorted(value):
+            lines.append(f"    {key} = {value[key]!r}")
+        lines.append("}")
+    elif _is_list_of_dataclasses(value):
+        lines.append(f"{name} = [")
+        for item in value:
+            parts = ", ".join(
+                f"{f.name}={_repr(getattr(item, f.name))}" for f in dataclasses.fields(item)
+            )
+            lines.append(f"    {{ {parts} }}")
+        lines.append("]")
+    else:
+        lines.append(f"{name} = {_repr(value)}")
+
+
+def _repr(value: Any) -> str:
+    # tuples read better as lists in TOML-ish output (deny_gpus = [2])
+    return repr(list(value)) if isinstance(value, tuple) else repr(value)
+
+
+def _is_dataclass(value: Any) -> bool:
+    return dataclasses.is_dataclass(value) and not isinstance(value, type)
+
+
+def _is_nested(value: Any) -> bool:
+    """Collections that get their own (dotted) lines: dicts, dataclasses, lists of dataclasses."""
+    if value is None:
+        return False
+    return isinstance(value, dict) or _is_dataclass(value) or _is_list_of_dataclasses(value)
+
+
+def _is_list_of_dataclasses(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and bool(value) and _is_dataclass(value[0])
+
+
 def get_field(profile: Profile, key: str) -> str:
     """Fetch a single profile field by dotted key for ``config --get``.
 
