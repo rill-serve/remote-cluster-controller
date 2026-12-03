@@ -97,9 +97,10 @@ def test_cli_job_submit_calls_slurm(rcc_project: Path, monkeypatch):
 
 
 def test_cli_job_submit_bad_env(rcc_project: Path, monkeypatch):
+    # typer's own option errors are usage errors: exit 2, same as ConfigError.
     monkeypatch.chdir(rcc_project)
     result = runner.invoke(app, ["job", "submit", "job.sh", "--extra-env", "NOEQUALS"])
-    assert result.exit_code != 0
+    assert result.exit_code == 2
     assert "K=V" in result.output
 
 
@@ -166,11 +167,11 @@ def test_cli_job_submit_default_leaves_requeue_to_cluster(rcc_project: Path, mon
 
 
 def test_cli_job_submit_requeue_conflict(rcc_project: Path, monkeypatch):
-    # Same convention as a bad --extra-env: the wrapper reports the usage error.
+    # Same convention as a bad --extra-env (typer's own option errors): exit 2.
     monkeypatch.chdir(rcc_project)
     with patch("rcc.slurm.submit") as submit_fn:
         result = runner.invoke(app, ["job", "submit", "job.sh", "--requeue", "--no-requeue"])
-    assert result.exit_code != 0
+    assert result.exit_code == 2
     assert "mutually exclusive" in result.output
     submit_fn.assert_not_called()
 

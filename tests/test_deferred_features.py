@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +15,11 @@ from rcc.cli import app
 from rcc.config import Profile
 
 runner = CliRunner()
+
+
+def _flat(output: str) -> str:
+    """Collapse click's rich usage-error box (and all whitespace) into one line."""
+    return re.sub(r"[\s│╭╮╰╯─]+", " ", output)
 
 
 # ------------------------------- run --result-json -------------------------- #
@@ -439,8 +445,8 @@ def test_cli_job_submit_retry_rejects_sbatch_wait(rcc_project: Path, monkeypatch
     monkeypatch.chdir(rcc_project)
     with patch("rcc.slurm.submit_with_retry") as loop:
         invoked = runner.invoke(app, ["job", "submit", "job.sh", "--retry-on-preempt", "2", "-W"])
-    assert invoked.exit_code != 0
-    assert "cannot be combined with -W" in invoked.output
+    assert invoked.exit_code == 2  # usage error, like ConfigError and typer's own
+    assert "cannot be combined with -W" in _flat(invoked.output)
     loop.assert_not_called()
 
 

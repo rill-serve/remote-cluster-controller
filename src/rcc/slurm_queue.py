@@ -27,7 +27,7 @@ import shlex
 from rcc import slurm
 from rcc import slurm_states as states
 from rcc.config import Profile
-from rcc.errors import RemoteError
+from rcc.errors import RemoteError, UsageError
 from rcc.queue import GPU_TOKEN, RUN_DIR
 from rcc.ssh import (
     check_ssh_connection,
@@ -231,10 +231,9 @@ def wrap_script(spec: dict[str, object]) -> str:
 
 def gres_option(gpus: dict[str, object]) -> str:
     if gpus.get("mode") != "any":
-        raise RemoteError(
+        raise UsageError(
             "the Slurm backend allocates GPU devices itself; request them with "
             "'--gpus any:N' instead of explicit indices",
-            exit_code=2,
         )
     count = int(gpus.get("count") or 1)
     return f"--gres=gpu:{count}"
@@ -253,10 +252,9 @@ def add_argv(profile: Profile, spec: dict[str, object], deps: list[str]) -> list
     if deps:
         argv.append("--dependency=afterany:" + ":".join(deps))
     if spec.get("gpu_lock"):
-        raise RemoteError(
+        raise UsageError(
             "the Slurm backend does not use GPU lock files; drop --gpu-lock "
             "(Slurm's --gres does the arbitration)",
-            exit_code=2,
         )
     if spec.get("gpus"):
         argv.append(gres_option(spec["gpus"]))  # type: ignore[arg-type]
@@ -446,11 +444,10 @@ def wait(profile: Profile, ref: str | int | None, *, timeout: float | None = Non
 
 def stop(profile: Profile, refs: list[str], *, all: bool = False) -> list[int]:
     if all:
-        raise RemoteError(
+        raise UsageError(
             "cancelling every job is not something rcc will guess at on a Slurm "
             "cluster (it would take down jobs rcc never submitted); list them with "
             "'rcc q ps' and cancel the ids you mean",
-            exit_code=2,
         )
     if not refs:
         raise RemoteError("pass a Slurm job id or name")
@@ -469,10 +466,9 @@ def clear(profile: Profile) -> list[int]:
 
 
 def slots(profile: Profile, value: int | None = None) -> int:
-    raise RemoteError(
+    raise UsageError(
         "the Slurm backend does not have rcc slots: concurrency comes from the "
         "partition/QOS. Set them in the profile's [slurm] table or with "
         'queue_sbatch_options (e.g. ["--partition=gpu", "--qos=normal"]), or by your '
         "cluster policy",
-        exit_code=2,
     )

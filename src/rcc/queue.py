@@ -28,7 +28,7 @@ from typing import Any
 
 from rcc import bg
 from rcc.config import QUEUE_BACKENDS, Profile
-from rcc.errors import RemoteError
+from rcc.errors import RemoteError, UsageError
 from rcc.ssh import check_ssh_connection, quote_remote_dir, run_remote, run_remote_capture
 
 QUEUE_DIR = ".rcc-queue"
@@ -56,9 +56,8 @@ def resolve_backend(profile: Profile, requested: str | None = None) -> str:
     """Resolve ``auto``/``ssh``/``slurm`` to the backend module to drive."""
     choice = (requested or profile.queue_backend or "auto").strip().lower()
     if choice not in QUEUE_BACKENDS:
-        raise RemoteError(
+        raise UsageError(
             f"unknown queue backend {choice!r}; choose from {', '.join(QUEUE_BACKENDS)}",
-            exit_code=2,
         )
     return detect_backend(profile) if choice == "auto" else choice
 

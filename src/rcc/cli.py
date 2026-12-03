@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable
 from typing import ParamSpec, TypeVar
 
+import click.exceptions
 import typer
 
 from rcc import __version__
@@ -23,7 +24,7 @@ from rcc.commands import status as status_cmd
 from rcc.commands import tunnel as tunnel_cmd
 from rcc.commands import bg as bg_cmd
 from rcc.context import CliOverrides, is_verbose, set_cli_overrides, set_verbose
-from rcc.errors import ConfigError, MissingDependencyError, RccError, RemoteError
+from rcc.errors import ConfigError, MissingDependencyError, RccError, RemoteError, UsageError
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -52,7 +53,7 @@ def _root(
 
 
 def _handle_rcc_error(exc: Exception) -> None:
-    if isinstance(exc, ConfigError):
+    if isinstance(exc, (ConfigError, UsageError)):
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     if isinstance(exc, MissingDependencyError):
@@ -76,6 +77,10 @@ def _wrap(fn: Callable[P, R]) -> Callable[P, R | None]:
         try:
             return fn(*args, **kwargs)
         except typer.Exit:
+            raise
+        except click.exceptions.UsageError:
+            # typer.BadParameter and friends: let click print its usage error and
+            # exit 2, the same code rcc uses for every usage/config problem.
             raise
         except Exception as exc:
             _handle_rcc_error(exc)

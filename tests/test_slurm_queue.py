@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from typer.testing import CliRunner
@@ -16,7 +17,7 @@ from typer.testing import CliRunner
 from rcc import queue, slurm_queue
 from rcc.cli import app
 from rcc.config import Profile, SlurmSpec
-from rcc.errors import RemoteError
+from rcc.errors import RemoteError, UsageError
 
 runner = CliRunner()
 
@@ -143,7 +144,7 @@ def test_wrap_script_expands_slurms_gpu_allocation_at_runtime():
 def test_gres_option_accepts_counts_and_rejects_pinned_indices():
     assert slurm_queue.gres_option({"mode": "any", "count": 2}) == "--gres=gpu:2"
     assert slurm_queue.gres_option({"mode": "any"}) == "--gres=gpu:1"
-    with pytest.raises(RemoteError, match="allocates GPU devices itself"):
+    with pytest.raises(UsageError, match="allocates GPU devices itself"):
         slurm_queue.gres_option({"mode": "indices", "indices": [0, 1]})
 
 
@@ -159,7 +160,7 @@ def test_add_argv_wires_dependencies_gpus_and_profile_options():
 
 
 def test_add_argv_refuses_a_gpu_lock():
-    with pytest.raises(RemoteError, match="does not use GPU lock files"):
+    with pytest.raises(UsageError, match="does not use GPU lock files"):
         slurm_queue.add_argv(make_profile(), spec(gpu_lock="/tmp/rcc-gpu{N}.lock"), [])
 
 
@@ -414,13 +415,13 @@ def test_stop_cancels_each_id_and_refuses_all(fake_cluster):
     assert slurm_queue.stop(profile, ["4320", "train"]) == [4320, 4320]
     cancels = [argv for argv in fake_cluster["calls"]["argv"] if argv[:1] == ["scancel"]]
     assert cancels == [["scancel", "4320"], ["scancel", "4320"]]
-    with pytest.raises(RemoteError, match="cancelling every job"):
+    with pytest.raises(UsageError, match="cancelling every job"):
         slurm_queue.stop(profile, [], all=True)
 
 
 def test_clear_and_slots_explain_what_slurm_owns(fake_cluster):
     assert slurm_queue.clear(make_profile()) == []
-    with pytest.raises(RemoteError, match="does not have rcc slots"):
+    with pytest.raises(UsageError, match="does not have rcc slots"):
         slurm_queue.slots(make_profile(), 4)
 
 
@@ -450,7 +451,7 @@ def test_resolve_backend_honors_explicit_choices_and_rejects_typos(
     assert queue.resolve_backend(make_profile(queue_backend="ssh")) == "ssh"
     assert queue.resolve_backend(make_profile(queue_backend="slurm")) == "slurm"
     assert queue.resolve_backend(make_profile(queue_backend="ssh"), "slurm") == "slurm"
-    with pytest.raises(RemoteError, match="unknown queue backend 'ts'"):
+    with pytest.raises(UsageError, match="unknown queue backend 'ts'"):
         queue.resolve_backend(make_profile(), "ts")
 
 
@@ -504,6 +505,28 @@ def test_q_ps_merged_view_tags_rows_with_their_backend(monkeypatch: pytest.Monke
     assert result.exit_code == 0, result.output
     assert "BACKEND" in result.output
     assert "local" in result.output and "train" in result.output
+
+
+def test_remote_failures_keep_their_exit_code():
+    # squeue/sbatch failures are *remote* errors: their code must propagate, never
+    # be flattened to the usage-error code 2 (regression guard for the UsageError split).
+    profile = make_profile()
+    failed = completed(stderr="boom\n", code=7)
+    with (
+        patch("rcc.slurm_queue.run_remote_capture", return_value=failed),
+        patch("rcc.slurm_queue.check_ssh_connection"),
+        patch("rcc.slurm.ensure_slurm"),
+        pytest.raises(RemoteError) as query_error,
+    ):
+        slurm_queue._query(profile, "true", "squeue")
+    with (
+        patch("rcc.slurm_queue.run_remote_capture", return_value=failed),
+        patch("rcc.slurm.ensure_slurm"),
+        pytest.raises(RemoteError) as add_error,
+    ):
+        slurm_queue.add(profile, spec())
+    assert query_error.value.exit_code == 7
+    assert add_error.value.exit_code == 7
 
 
 def test_q_slots_refuses_on_the_slurm_backend():

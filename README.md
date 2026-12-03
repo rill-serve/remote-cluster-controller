@@ -644,6 +644,22 @@ The loop is idempotent per attempt, so if your laptop sleeps you just re-run the
 same command. If the cluster allows `--requeue`, still prefer it over a
 client-side loop: the retry then survives the disconnect and keeps the JOBID.
 
+## Exit codes
+
+One contract across every verb, so wrappers branch on the code instead of
+parsing stderr:
+
+| Code | Meaning |
+|---|---|
+| `0` | success (`job wait`: the job `COMPLETED`, even after requeues) |
+| `1` | unexpected error, or a failed job with no usable exit code |
+| `2` | usage or configuration error — a bad flag combination/value (typer's own option errors included), missing or malformed `.rcc/config.toml`, a profile without a `remote_dir` the verb needs, or an operation the backend refuses (`q slots` on Slurm) |
+| `124` | `--timeout` elapsed (`job wait`, `bg wait`, `q wait`): the `timeout(1)` convention |
+| `125` | `job wait` / `job submit --retry-on-preempt`: the job was preempted and not requeued |
+| `127` | a required tool is missing — `sbatch`/`tmux` on the remote host, or `ssh`/`rsync` locally without paramiko |
+| `N` | the remote command's own exit code (ssh, rsync, sbatch; `job wait` returns the job's) |
+| `128+S` | a process ended by signal `S` (sacct's `ExitCode` `0:S`), the shell convention |
+
 ## Roadmap / not yet implemented
 
 Tracked in the issue tracker; the four originally-deferred asks from issues #2/#3
