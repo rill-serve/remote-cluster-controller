@@ -15,18 +15,16 @@ scheduled by someone else.
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from pathlib import Path
 
 import typer
 
-from rcc import bg, gpu, queue, slurm_queue
-from rcc.config import Profile, validate_gpu_lock
+from rcc import queue, slurm_queue
+from rcc.config import Profile
 from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.errors import RemoteError
-from rcc.ssh import build_docker_argv, run_remote
-from rcc.runplan import auto_name, resolve_docker_target, resolve_env
+from rcc.ssh import run_remote
 
 
 def _backend_option(help_text: str | None = None) -> typer.Option:
@@ -107,87 +105,36 @@ def add(
     exit code land in ``.rcc-runs/<name>.{log,status}``, so ``rcc queue logs``,
     ``rcc queue wait`` and ``rcc pull`` all reach it.
     """
-    argv = list(ctx.args)
-    if shell is None and not argv:
-        raise typer.BadParameter("missing command (use -- to separate, or -s for a shell snippet)")
-    if shell is not None and argv:
-        raise typer.BadParameter("-s/--shell cannot be combined with extra positional arguments")
     resolved = resolve_profile_cli(profile, host, remote_dir)
-    backend_name, target = _backend(resolved, backend)
-    cli_env = resolve_env({}, env or [], env_file)
-    merged_env = dict(resolved.env)
-    merged_env.update(cli_env)
-    docker_target = resolve_docker_target(
-        resolved.docker,
-        enabled=docker,
-        image=docker_image,
-        container=docker_container,
-        workdir=docker_workdir,
-        mounts=docker_mount or [],
-        inherited_env=resolved.env,
-        cli_env=cli_env,
-        docker_env_flags=docker_env or [],
-        gpus=None,
-        shm_size=None,
-        network=None,
+    plan = queue.plan_job(
+        resolved,
+        queue.resolve_backend(resolved, backend),  # `auto` probes the host for sbatch
+        queue.QueueAddOptions(
+            argv=list(ctx.args),
+            shell=shell,
+            name=name,
+            env=env or [],
+            env_file=env_file,
+            cwd=cwd,
+            gpus=gpus,
+            gpu_lock=gpu_lock,
+            docker=docker,
+            docker_image=docker_image,
+            docker_container=docker_container,
+            docker_workdir=docker_workdir,
+            docker_mount=docker_mount or [],
+            docker_env=docker_env or [],
+        ),
     )
-    gpu_spec = None
-    lock = None
-    if gpus is not None:
-        try:
-            gpu_spec = queue.parse_gpu_spec(gpus)
-            if backend_name == "ssh":
-                lock = gpu_lock or resolved.gpu_lock or gpu.DEFAULT_LOCK
-                validate_gpu_lock(lock)
-        except ValueError as exc:
-            raise typer.BadParameter(str(exc)) from exc
-        if gpu_spec["mode"] == "indices":
-            if backend_name == "slurm":
-                raise typer.BadParameter(
-                    "the Slurm backend allocates GPU devices itself; use --gpus any:N"
-                )
-            denied = sorted(set(gpu_spec["indices"]).intersection(resolved.deny_gpus))
-            if denied:
-                raise typer.BadParameter(
-                    f"profile denies GPU indices: {', '.join(map(str, denied))}"
-                )
-        if docker_target is not None:
-            if docker_target.container:
-                raise typer.BadParameter("--gpus requires a Docker image when using Docker")
-            # Filled in at dispatch (rcc) or by Slurm's allocation (slurm).
-            docker_target = dataclasses.replace(docker_target, gpus=queue.GPU_TOKEN)
-    elif gpu_lock is not None:
-        raise typer.BadParameter("--gpu-lock requires --gpus")
-    elif backend_name == "ssh" and resolved.deny_gpus and docker_target is not None:
-        raise typer.BadParameter("this profile reserves GPU indices; select GPUs with --gpus")
-
-    work_dir = bg.resolve_cwd(resolved.remote_dir, cwd)
-    if docker_target is not None:
-        command = build_docker_argv(
-            resolved.remote_dir, work_dir, docker_target, argv, script=shell
-        )
-    elif shell is not None:
-        command = ["bash", "-lc", shell]
-    else:
-        command = list(argv)
-
-    spec = queue.job_spec(
-        name=name or auto_name(shell, argv),
-        command=command,
-        env=merged_env,
-        cwd=work_dir,
-        gpus=gpu_spec,
-        gpu_lock=lock,
-        image=docker_target.image if docker_target is not None else None,
-    )
-    result = target.add(resolved, spec, after=list(after or []))
-    if backend_name == "ssh":
+    target = queue if plan.backend == "ssh" else slurm_queue
+    result = target.add(resolved, plan.spec, after=list(after or []))
+    if plan.backend == "ssh":
         queue.ensure_daemon(resolved, slots=resolved.queue_slots)
     dep = ""
     if result.get("after"):
         dep = " after " + ", ".join(str(jid) for jid in result["after"])
-    name = result.get("name") or spec["name"]
-    typer.echo(f"Queued {result['id']} ({name}) on {resolved.host} via {backend_name}{dep}.")
+    name = result.get("name") or plan.spec["name"]
+    typer.echo(f"Queued {result['id']} ({name}) on {resolved.host} via {plan.backend}{dep}.")
     typer.echo(f"  logs: rcc q logs {result['id']} -f   wait: rcc q wait {result['id']}")
 
 

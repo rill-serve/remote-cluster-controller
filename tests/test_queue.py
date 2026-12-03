@@ -574,7 +574,7 @@ def test_q_add_requires_a_command(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
     result = runner.invoke(app, ["q", "add"])
     assert result.exit_code != 0
-    assert "missing command" in result.output
+    assert "missing remote command" in result.output
 
 
 def test_q_wait_propagates_the_job_exit_code(rcc_project: Path, monkeypatch):

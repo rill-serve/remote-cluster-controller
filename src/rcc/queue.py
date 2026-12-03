@@ -20,16 +20,20 @@ Layout on the remote (under ``<remote_dir>/.rcc-queue/``)::
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shlex
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from rcc import bg
-from rcc.config import QUEUE_BACKENDS, Profile
+from rcc import bg, gpu
+from rcc.config import QUEUE_BACKENDS, Profile, validate_gpu_lock
 from rcc.errors import RemoteError, UsageError
+from rcc.runplan import auto_name, resolve_docker_target, resolve_env
 from rcc.ssh import (
+    build_docker_argv,
     check_ssh_connection,
     quote_remote_dir,
     raise_for_remote,
@@ -273,6 +277,119 @@ def status(profile: Profile, ref: str | int) -> dict[str, Any]:
 def resolve_name(profile: Profile, ref: str | int | None) -> str:
     """Resolve a job reference (id, name, ``last``, or None) to a sanitized name."""
     return str(status(profile, resolve_ref(profile, ref))["job"]["name"])
+
+
+# ------------------------------- planning ---------------------------------- #
+
+
+@dataclass(frozen=True)
+class QueueAddOptions:
+    """``rcc queue add``'s flags, separated from typer (lists are never None)."""
+
+    argv: list[str]
+    shell: str | None = None
+    name: str | None = None
+    env: list[str] = field(default_factory=list)
+    env_file: Path | None = None
+    cwd: str | None = None
+    gpus: str | None = None
+    gpu_lock: str | None = None
+    docker: bool = False
+    docker_image: str | None = None
+    docker_container: str | None = None
+    docker_workdir: str | None = None
+    docker_mount: list[str] = field(default_factory=list)
+    docker_env: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class JobPlan:
+    backend: str  # "ssh" | "slurm"
+    spec: dict[str, Any]  # what either backend submits (see job_spec)
+
+
+def plan_job(profile: Profile, backend: str, options: QueueAddOptions) -> JobPlan:
+    """Validate ``options`` against ``profile`` and the chosen backend; build the job.
+
+    ``backend`` is an already resolved name (``resolve_backend``; ``auto`` may
+    probe the host, so that happens before planning). Shared with ``rcc run``: env layering (profile ``[env]`` < ``--env-file`` <
+    ``--env``) and the ``[docker]`` target resolution. Queue-specific: GPU
+    requests are ``any:N`` (either backend) or explicit indices (rcc dispatcher
+    only -- Slurm allocates devices itself), and with Docker the GPU request is
+    a token the dispatcher/Slurm fills in at dispatch time.
+    """
+    argv, shell = options.argv, options.shell
+    if shell is None and not argv:
+        raise UsageError("missing remote command (use -- to separate, or -s for a shell snippet)")
+    if shell is not None and argv:
+        raise UsageError("-s/--shell cannot be combined with extra positional arguments")
+    if backend not in QUEUE_BACKENDS:
+        raise UsageError(
+            f"unknown queue backend {backend!r}; choose from {', '.join(QUEUE_BACKENDS)}"
+        )
+    backend_name = backend
+
+    cli_env = resolve_env({}, options.env, options.env_file)
+    merged_env = dict(profile.env)
+    merged_env.update(cli_env)
+    docker_target = resolve_docker_target(
+        profile.docker,
+        enabled=options.docker,
+        image=options.docker_image,
+        container=options.docker_container,
+        workdir=options.docker_workdir,
+        mounts=options.docker_mount,
+        inherited_env=profile.env,
+        cli_env=cli_env,
+        docker_env_flags=options.docker_env,
+        gpus=None,
+        shm_size=None,
+        network=None,
+    )
+
+    gpu_spec: dict[str, Any] | None = None
+    lock: str | None = None
+    if options.gpus is not None:
+        try:
+            gpu_spec = parse_gpu_spec(options.gpus)
+            if backend_name == "ssh":
+                lock = options.gpu_lock or profile.gpu_lock or gpu.DEFAULT_LOCK
+                validate_gpu_lock(lock)
+        except ValueError as exc:
+            raise UsageError(str(exc)) from exc
+        if gpu_spec["mode"] == "indices":
+            if backend_name == "slurm":
+                raise UsageError("the Slurm backend allocates GPU devices itself; use --gpus any:N")
+            denied = sorted(set(gpu_spec["indices"]).intersection(profile.deny_gpus))
+            if denied:
+                raise UsageError(f"profile denies GPU indices: {', '.join(map(str, denied))}")
+        if docker_target is not None:
+            if docker_target.container:
+                raise UsageError("--gpus requires a Docker image when using Docker")
+            # Filled in at dispatch (rcc) or by Slurm's allocation (slurm).
+            docker_target = dataclasses.replace(docker_target, gpus=GPU_TOKEN)
+    elif options.gpu_lock is not None:
+        raise UsageError("--gpu-lock requires --gpus")
+    elif backend_name == "ssh" and profile.deny_gpus and docker_target is not None:
+        raise UsageError("this profile reserves GPU indices; select GPUs with --gpus")
+
+    work_dir = bg.resolve_cwd(profile.remote_dir, options.cwd)
+    if docker_target is not None:
+        command = build_docker_argv(profile.remote_dir, work_dir, docker_target, argv, script=shell)
+    elif shell is not None:
+        command = ["bash", "-lc", shell]
+    else:
+        command = list(argv)
+    spec = job_spec(
+        name=options.name or auto_name(shell, argv),
+        command=command,
+        env=merged_env,
+        cwd=work_dir,
+        gpus=gpu_spec,
+        gpu_lock=lock,
+        image=docker_target.image if docker_target is not None else None,
+    )
+    return JobPlan(backend=backend_name, spec=spec)
 
 
 def resolve_ref(profile: Profile, ref: str | int | None) -> str | int:
