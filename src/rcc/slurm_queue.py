@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 import shlex
 
-from rcc import slurm
+from rcc import slurm, ssh
 from rcc import slurm_states as states
 from rcc.config import Profile
 from rcc.errors import RemoteError, UsageError
@@ -32,9 +32,8 @@ from rcc.queue import GPU_TOKEN, RUN_DIR
 from rcc.ssh import (
     quote_remote_dir,
     raise_for_remote,
-    run_remote,
-    run_remote_capture,
 )
+
 
 # squeue/sacct field lists are fixed here (never user input) so parsing stays a
 # pure function of the output; both are queried with -h/-P (no header).
@@ -60,7 +59,7 @@ def sacct_script(since: str = DEFAULT_LOOKBACK) -> str:
 
 
 def _query(profile: Profile, script: str, command: str) -> str:
-    result = run_remote_capture(profile, [], script=script)
+    result = ssh.run_remote_capture(profile, [], script=script)
     raise_for_remote(
         profile,
         result,
@@ -273,7 +272,7 @@ def add(
     """Submit ``spec`` through sbatch; returns ``{id, name, after, backend}``."""
     deps = [resolve_id(profile, ref) for ref in (after or [])]
     argv = add_argv(profile, spec, deps)
-    result = run_remote_capture(profile, argv)
+    result = ssh.run_remote_capture(profile, argv)
     raise_for_remote(
         profile, result, "Slurm (sbatch)", default=f"sbatch exited non-zero on {profile.host}"
     )
@@ -422,7 +421,7 @@ def logs(profile: Profile, ref: str | int | None, *, follow: bool) -> int:
     filename = f"{RUN_DIR}/{row['name']}.log"
     if not follow:
         return slurm.tail(profile, job_id, follow=False, filename=filename)
-    return run_remote(profile, [], script=follow_script(job_id, filename), tty=True)
+    return ssh.run_remote(profile, [], script=follow_script(job_id, filename), tty=True)
 
 
 def wait(profile: Profile, ref: str | int | None, *, timeout: float | None = None) -> int | None:

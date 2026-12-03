@@ -20,11 +20,10 @@ from pathlib import Path
 
 import typer
 
-from rcc import queue, slurm_queue
+from rcc import queue, slurm_queue, ssh
 from rcc.config import Profile
 from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.errors import RemoteError
-from rcc.ssh import run_remote
 
 
 def _backend_option(help_text: str | None = None) -> typer.Option:
@@ -338,6 +337,6 @@ def daemon(
         "default_slots": resolved.queue_slots or queue.DEFAULT_SLOTS,
         "deny_gpus": list(resolved.deny_gpus),
     }
-    code = run_remote(resolved, queue.argv("daemon", options), cwd="/", tty=True)
+    code = ssh.run_remote(resolved, queue.argv("daemon", options), cwd="/", tty=True)
     if code != 0:
         raise RemoteError("queue dispatcher exited non-zero", exit_code=code)

@@ -60,7 +60,7 @@ def _inventory(tmp_path, lock="gpu{N}.lock"):
     def local_capture(_profile, argv, *, cwd):
         return subprocess.run(argv, capture_output=True, text=True, timeout=5)
 
-    with patch("rcc.gpu.run_remote_capture", side_effect=local_capture):
+    with patch("rcc.ssh.run_remote_capture", side_effect=local_capture):
         return gpu.list_gpus(Profile("host", str(tmp_path)), str(tmp_path / lock))
 
 

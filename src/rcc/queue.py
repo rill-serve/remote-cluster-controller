@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from rcc import bg, gpu
+from rcc import bg, gpu, ssh
 from rcc.config import QUEUE_BACKENDS, Profile, validate_gpu_lock
 from rcc.errors import RemoteError, UsageError
 from rcc.runplan import auto_name, resolve_docker_target, resolve_env
@@ -37,9 +37,8 @@ from rcc.ssh import (
     check_ssh_connection,
     quote_remote_dir,
     raise_for_remote,
-    run_remote,
-    run_remote_capture,
 )
+
 
 QUEUE_DIR = ".rcc-queue"
 RUN_DIR = bg.RUN_DIR
@@ -57,7 +56,7 @@ TERMINAL = frozenset({"done", "cancelled", "failed"})
 
 def detect_backend(profile: Profile) -> str:
     """Which queue a host actually has: Slurm if ``sbatch`` resolves, else rcc's."""
-    result = run_remote_capture(profile, ["command", "-v", "sbatch"])
+    result = ssh.run_remote_capture(profile, ["command", "-v", "sbatch"])
     check_ssh_connection(profile, result)
     return "slurm" if result.returncode == 0 else "ssh"
 
@@ -86,7 +85,7 @@ def argv(mode: str, options: dict[str, Any]) -> list[str]:
 def call(profile: Profile, mode: str, options: dict[str, Any]) -> dict[str, Any]:
     """Run one queue operation on the remote host and decode its JSON reply."""
     options = {"root": profile.remote_dir, **options}
-    result = run_remote_capture(profile, argv(mode, options), cwd="/")
+    result = ssh.run_remote_capture(profile, argv(mode, options), cwd="/")
     raise_for_remote(
         profile,
         result,
@@ -222,7 +221,7 @@ def ensure_daemon(
     """
     if daemon_alive(profile) is not None:
         return True
-    result = run_remote_capture(
+    result = ssh.run_remote_capture(
         profile,
         [],
         script=daemon_start_script(profile, slots=slots, idle_timeout=idle_timeout),
@@ -252,7 +251,7 @@ def kill_daemon(profile: Profile) -> bool:
     pid = info.get("pid")
     if not isinstance(pid, int):
         return False
-    result = run_remote_capture(profile, ["kill", "-TERM", str(pid)])
+    result = ssh.run_remote_capture(profile, ["kill", "-TERM", str(pid)])
     check_ssh_connection(profile, result)
     return result.returncode == 0
 
@@ -475,7 +474,7 @@ def logs(profile: Profile, ref: str | int | None, *, follow: bool) -> int:
     name = resolve_name(profile, ref)
     if not follow:
         return bg.logs(profile, name, follow=False)
-    return run_remote(profile, [], script=follow_script(profile, name), tty=True)
+    return ssh.run_remote(profile, [], script=follow_script(profile, name), tty=True)
 
 
 def log_path(profile: Profile, ref: str | int | None) -> str:

@@ -17,16 +17,15 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from rcc import slurm_states as states
+from rcc import slurm_states as states, ssh
 from rcc.config import Profile, SlurmSpec
 from rcc.errors import RemoteError
 from rcc.ssh import (
     check_ssh_connection,
     not_installed_error,
     raise_for_remote,
-    run_remote,
-    run_remote_capture,
 )
+
 
 SACCT_FORMAT = "JobID,JobName,Partition,State,Elapsed,ExitCode,Reason,Start,End"
 
@@ -211,7 +210,7 @@ def ensure_slurm(profile: Profile) -> None:
     command's own exit instead (``rcc.ssh.raise_for_remote``). Kept for an
     explicit "is this a Slurm host?" and for callers that want the hint up front.
     """
-    result = run_remote_capture(profile, ["command", "-v", "sbatch"])
+    result = ssh.run_remote_capture(profile, ["command", "-v", "sbatch"])
     if result.returncode == 0:
         return
     check_ssh_connection(profile, result)
@@ -267,8 +266,8 @@ def submit_result(
         # exit code. Stream (don't capture) so the user sees the JOBID at once
         # and can interrupt the wait; propagate the exit code to close the
         # submit -> monitor loop.
-        return SubmitResult(exit_code=run_remote(profile, argv))
-    result = run_remote_capture(profile, argv)
+        return SubmitResult(exit_code=ssh.run_remote(profile, argv))
+    result = ssh.run_remote_capture(profile, argv)
     if result.returncode != 0:
         check_ssh_connection(profile, result)
         missing = not_installed_error(profile, result, "Slurm (sbatch)")
@@ -323,21 +322,21 @@ def list_jobs(profile: Profile, *, start: bool = False) -> int:
 
 
 def status(profile: Profile, job_id: str) -> int:
-    return run_remote(profile, sacct_argv(job_id))
+    return ssh.run_remote(profile, sacct_argv(job_id))
 
 
 def tail(profile: Profile, job_id: str, *, follow: bool, filename: str | None) -> int:
     # No Slurm detection: `tail` is universal, and a missing log file is
     # already reported clearly by tail itself.
-    return run_remote(profile, tail_argv(job_id, follow=follow, filename=filename), tty=follow)
+    return ssh.run_remote(profile, tail_argv(job_id, follow=follow, filename=filename), tty=follow)
 
 
 def cancel(profile: Profile, job_id: str) -> int:
-    return run_remote(profile, cancel_argv(job_id))
+    return ssh.run_remote(profile, cancel_argv(job_id))
 
 
 def update(profile: Profile, job_id: str, dependency: str) -> int:
-    return run_remote(
+    return ssh.run_remote(
         profile, ["scontrol", "update", f"JobId={job_id}", f"Dependency={dependency}"]
     )
 
@@ -492,7 +491,7 @@ def wait_outcome(
     """
     deadline = time.monotonic() + timeout if timeout is not None else None
     while True:
-        result = run_remote_capture(profile, squeue_state_argv(job_id))
+        result = ssh.run_remote_capture(profile, squeue_state_argv(job_id))
         states = [line.strip() for line in result.stdout.splitlines() if line.strip()]
         if on is not None and any(s == on for s in states):
             return WaitResult(exit_code=0, outcome=None)
@@ -502,7 +501,7 @@ def wait_outcome(
             return WaitResult(exit_code=124, outcome=None, timed_out=True)
         time.sleep(poll)
     # Job has left the queue: classify the final state via sacct.
-    sacct = run_remote_capture(profile, sacct_outcome_argv(job_id))
+    sacct = ssh.run_remote_capture(profile, sacct_outcome_argv(job_id))
     outcome = parse_outcome(sacct.stdout)
     return WaitResult(exit_code=outcome_to_exit_code(outcome), outcome=outcome)
 
@@ -711,7 +710,7 @@ def _enrich(row: dict[str, str]) -> dict[str, object]:
 
 
 def _squeue_rows(profile: Profile, *, start: bool = False) -> list[dict[str, str]]:
-    result = run_remote_capture(profile, [], script=squeue_script(start=start))
+    result = ssh.run_remote_capture(profile, [], script=squeue_script(start=start))
     if result.stderr:
         sys.stderr.write(result.stderr)  # squeue warnings are not fatal by themselves
     command = "squeue --start" if start else "squeue"
@@ -760,7 +759,7 @@ def status_json(profile: Profile, job_id: str) -> list[dict[str, object]]:
     distinguishes them. Each row with a ``State`` gets an ``ok`` flag and each
     row with an ``ExitCode`` gets parsed ``exit_code``/``signal`` ints.
     """
-    result = run_remote_capture(profile, sacct_json_argv(job_id))
+    result = ssh.run_remote_capture(profile, sacct_json_argv(job_id))
     # A failing sacct used to be swallowed as "no rows".
     raise_for_remote(profile, result, "Slurm (sacct)", default="sacct exited non-zero")
     return [_enrich(r) for r in parse_rows(result.stdout)]
@@ -867,7 +866,7 @@ def format_partitions(rows: list[PartitionInfo]) -> str:
 
 def partitions(profile: Profile, name: str | None = None) -> list[PartitionInfo]:
     """List partitions (optionally just ``name``) via ``scontrol show partition -o``."""
-    result = run_remote_capture(profile, partitions_argv(name))
+    result = ssh.run_remote_capture(profile, partitions_argv(name))
     raise_for_remote(
         profile, result, "Slurm (scontrol)", default="scontrol show partition exited non-zero"
     )

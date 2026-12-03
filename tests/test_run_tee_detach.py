@@ -22,7 +22,7 @@ def test_run_result_json_writes_tee_result(rcc_project: Path, monkeypatch):
     completed = subprocess.CompletedProcess(
         args=["x"], returncode=0, stdout="hello\n", stderr="warn\n"
     )
-    with patch("rcc.commands.run.run_remote_tee", return_value=completed) as tee_fn:
+    with patch("rcc.ssh.run_remote_tee", return_value=completed) as tee_fn:
         out = rcc_project / "r.json"
         result = runner.invoke(app, ["run", "--result-json", str(out), "--", "echo", "hi"])
         assert result.exit_code == 0, result.output
@@ -38,7 +38,7 @@ def test_run_result_json_writes_tee_result(rcc_project: Path, monkeypatch):
 def test_run_result_json_propagates_nonzero_and_still_writes(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
     completed = subprocess.CompletedProcess(args=["x"], returncode=3, stdout="", stderr="boom")
-    with patch("rcc.commands.run.run_remote_tee", return_value=completed):
+    with patch("rcc.ssh.run_remote_tee", return_value=completed):
         out = rcc_project / "r.json"
         result = runner.invoke(app, ["run", "--result-json", str(out), "--", "false"])
         assert result.exit_code == 3
@@ -53,7 +53,7 @@ def test_run_detach_launches_bg_and_does_not_run_foreground(rcc_project: Path, m
     monkeypatch.chdir(rcc_project)
     with (
         patch("rcc.commands.run.bg.start", return_value="sweep-3") as start_fn,
-        patch("rcc.commands.run.run_remote") as run_fn,
+        patch("rcc.ssh.run_remote") as run_fn,
     ):
         result = runner.invoke(
             app, ["run", "--detach", "--name", "sweep.3", "--", "python", "t.py"]

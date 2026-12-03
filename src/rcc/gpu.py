@@ -7,13 +7,14 @@ import re
 import shlex
 from pathlib import Path
 
+from rcc import ssh
 from rcc.config import DockerSpec, Profile
 from rcc.errors import RemoteError
 from rcc.ssh import (
     build_docker_invocation,
     raise_for_remote,
-    run_remote_capture,
 )
+
 
 DEFAULT_LOCK = "/tmp/rcc-gpu{N}.lock"
 DEFAULT_IDLE_CHECKS = 3
@@ -84,7 +85,7 @@ def run_argv(
 
 def list_gpus(profile: Profile, lock: str) -> list[dict]:
     argv = _remote_argv("list", {"lock": lock, "deny_gpus": profile.deny_gpus})
-    result = run_remote_capture(profile, argv, cwd="/")
+    result = ssh.run_remote_capture(profile, argv, cwd="/")
     raise_for_remote(
         profile,
         result,

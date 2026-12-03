@@ -78,12 +78,12 @@ def fake_cluster(monkeypatch: pytest.MonkeyPatch) -> dict:
             return completed(state["scancel"])
         return completed()
 
-    monkeypatch.setattr("rcc.slurm_queue.run_remote_capture", fake_capture)
+    monkeypatch.setattr("rcc.ssh.run_remote_capture", fake_capture)
     # ensure_slurm() lives in rcc.slurm and probes sbatch with its own transport;
     # scancel goes through run_remote (streamed, not captured).
-    monkeypatch.setattr("rcc.slurm.run_remote_capture", fake_capture)
+    monkeypatch.setattr("rcc.ssh.run_remote_capture", fake_capture)
     monkeypatch.setattr(
-        "rcc.slurm.run_remote", lambda _profile, argv, **_kw: calls["argv"].append(list(argv)) or 0
+        "rcc.ssh.run_remote", lambda _profile, argv, **_kw: calls["argv"].append(list(argv)) or 0
     )
     return {"calls": calls, "state": state}
 
@@ -377,7 +377,7 @@ def test_following_a_slurm_log_stops_when_sacct_says_done(
         seen.update({"argv": list(argv), "script": script, "tty": tty})
         return 0
 
-    monkeypatch.setattr("rcc.slurm_queue.run_remote", fake_remote)
+    monkeypatch.setattr("rcc.ssh.run_remote", fake_remote)
     assert slurm_queue.logs(make_profile(), "4320", follow=True) == 0
     assert seen["tty"] is True
     script = seen["script"]
@@ -435,9 +435,9 @@ def test_resolve_backend_probes_for_sbatch(monkeypatch: pytest.MonkeyPatch):
     def without(_profile, argv, **_kw):
         return completed("", code=1)
 
-    monkeypatch.setattr("rcc.queue.run_remote_capture", with_sbatch)
+    monkeypatch.setattr("rcc.ssh.run_remote_capture", with_sbatch)
     assert queue.resolve_backend(make_profile()) == "slurm"
-    monkeypatch.setattr("rcc.queue.run_remote_capture", without)
+    monkeypatch.setattr("rcc.ssh.run_remote_capture", without)
     assert queue.resolve_backend(make_profile()) == "ssh"
 
 
@@ -447,7 +447,7 @@ def test_resolve_backend_honors_explicit_choices_and_rejects_typos(
     def boom(*_a, **_k):
         raise AssertionError("explicit backends must not probe the host")
 
-    monkeypatch.setattr("rcc.queue.run_remote_capture", boom)
+    monkeypatch.setattr("rcc.ssh.run_remote_capture", boom)
     assert queue.resolve_backend(make_profile(queue_backend="ssh")) == "ssh"
     assert queue.resolve_backend(make_profile(queue_backend="slurm")) == "slurm"
     assert queue.resolve_backend(make_profile(queue_backend="ssh"), "slurm") == "slurm"
@@ -513,12 +513,12 @@ def test_remote_failures_keep_their_exit_code():
     profile = make_profile()
     failed = completed(stderr="boom\n", code=7)
     with (
-        patch("rcc.slurm_queue.run_remote_capture", return_value=failed),
+        patch("rcc.ssh.run_remote_capture", return_value=failed),
         pytest.raises(RemoteError) as query_error,
     ):
         slurm_queue._query(profile, "true", "squeue")
     with (
-        patch("rcc.slurm_queue.run_remote_capture", return_value=failed),
+        patch("rcc.ssh.run_remote_capture", return_value=failed),
         pytest.raises(RemoteError) as add_error,
     ):
         slurm_queue.add(profile, spec())

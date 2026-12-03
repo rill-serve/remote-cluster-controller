@@ -639,7 +639,7 @@ def test_client_wraps_remote_failures(rcc_project: Path, monkeypatch):
 
     monkeypatch.chdir(rcc_project)
     monkeypatch.setattr(
-        "rcc.queue.run_remote_capture",
+        "rcc.ssh.run_remote_capture",
         lambda *a, **k: sp.CompletedProcess(args=["x"], returncode=1, stdout="", stderr="boom\n"),
     )
     with pytest.raises(RemoteError, match="boom"):
@@ -701,7 +701,7 @@ def test_client_round_trips_through_the_shipped_script(rcc_project: Path, monkey
         assert script is None
         return subprocess.run(argv, capture_output=True, text=True, cwd=cwd)
 
-    monkeypatch.setattr("rcc.queue.run_remote_capture", fake_capture)
+    monkeypatch.setattr("rcc.ssh.run_remote_capture", fake_capture)
     profile = make_profile(remote_dir=str(rcc_project))
     added = queue.add(profile, queue.job_spec(name="rt", command=["bash", "-lc", "echo rt"]))
     assert added == {"id": 1, "name": "rt", "after": []}
@@ -723,7 +723,7 @@ def test_the_shipped_script_expands_home_in_root(tmp_path: Path, monkeypatch):
             argv, capture_output=True, text=True, cwd=cwd, env={**os.environ, "HOME": str(home)}
         )
 
-    monkeypatch.setattr("rcc.queue.run_remote_capture", fake_capture)
+    monkeypatch.setattr("rcc.ssh.run_remote_capture", fake_capture)
     assert queue.slots(make_profile(remote_dir="~/scratch"), 3) == 3
     assert (home / "scratch" / ".rcc-queue").is_dir()
 
@@ -735,7 +735,7 @@ def test_following_an_ssh_queue_log_stops_when_the_job_finishes(rcc_project: Pat
         seen.update({"argv": list(argv), "script": script, "tty": tty})
         return 0
 
-    monkeypatch.setattr("rcc.queue.run_remote", fake_remote)
+    monkeypatch.setattr("rcc.ssh.run_remote", fake_remote)
     monkeypatch.setattr("rcc.queue.resolve_name", lambda _profile, ref: str(ref))
     profile = make_profile(remote_dir=str(rcc_project))
     assert queue.logs(profile, "watch", follow=True) == 0

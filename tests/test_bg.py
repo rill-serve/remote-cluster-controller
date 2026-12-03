@@ -117,7 +117,7 @@ def test_parse_sessions_empty():
 
 def test_exists_builds_session_or_log_probe():
     p = make_profile()
-    with patch("rcc.bg.run_remote_capture") as run:
+    with patch("rcc.ssh.run_remote_capture") as run:
         run.return_value.returncode = 0
         assert bg.exists(p, "run1") is True
     script = run.call_args.kwargs["script"]
@@ -126,7 +126,7 @@ def test_exists_builds_session_or_log_probe():
 
 
 def test_exists_false_when_neither_session_nor_log():
-    with patch("rcc.bg.run_remote_capture") as run:
+    with patch("rcc.ssh.run_remote_capture") as run:
         run.return_value.returncode = 1
         assert bg.exists(make_profile(), "run1") is False
 
@@ -152,13 +152,13 @@ def test_has_kill_attach_log_argv_use_session_name():
 
 
 def test_ensure_tmux_ok():
-    with patch("rcc.bg.run_remote_capture") as cap:
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         bg.ensure_tmux(make_profile(host="node"))
 
 
 def test_ensure_tmux_raises_when_missing():
-    with patch("rcc.bg.run_remote_capture", return_value=CompletedProcess([], 1, "", "")):
+    with patch("rcc.ssh.run_remote_capture", return_value=CompletedProcess([], 1, "", "")):
         with pytest.raises(RemoteError) as ei:
             bg.ensure_tmux(make_profile(host="node"))
         assert ei.value.exit_code == 127
@@ -167,14 +167,14 @@ def test_ensure_tmux_raises_when_missing():
 
 def test_ensure_tmux_surfaces_ssh_failure():
     result = CompletedProcess([], 255, "", "Permission denied (publickey).")
-    with patch("rcc.bg.run_remote_capture", return_value=result):
+    with patch("rcc.ssh.run_remote_capture", return_value=result):
         with pytest.raises(RemoteError, match="Permission denied") as error:
             bg.ensure_tmux(make_profile(host="node"))
     assert error.value.exit_code == 255
 
 
 def test_start_returns_sanitized_name():
-    with patch("rcc.bg.ensure_tmux"), patch("rcc.bg.run_remote_capture") as cap:
+    with patch("rcc.bg.ensure_tmux"), patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         name = bg.start(make_profile(), "sweep.3", ["python", "t.py"])
         assert name == "sweep-3"
@@ -184,7 +184,7 @@ def test_start_returns_sanitized_name():
 
 
 def test_start_raises_on_tmux_failure():
-    with patch("rcc.bg.ensure_tmux"), patch("rcc.bg.run_remote_capture") as cap:
+    with patch("rcc.bg.ensure_tmux"), patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 1
         cap.return_value.stderr = "duplicate session: rcc-x"
         with pytest.raises(RemoteError, match="duplicate session"):
@@ -192,7 +192,7 @@ def test_start_raises_on_tmux_failure():
 
 
 def test_has_session_true_false():
-    with patch("rcc.bg.run_remote_capture") as cap:
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         assert bg.has_session(make_profile(), "r") is True
         cap.return_value.returncode = 1
@@ -200,20 +200,20 @@ def test_has_session_true_false():
 
 
 def test_read_status_parses_int():
-    with patch("rcc.bg.run_remote_capture") as cap:
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         cap.return_value.stdout = "42"
         assert bg.read_status(make_profile(), "r") == 42
 
 
 def test_read_status_missing_returns_none():
-    with patch("rcc.bg.run_remote_capture") as cap:
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 1  # cat failed (no status file)
         assert bg.read_status(make_profile(), "r") is None
 
 
 def test_read_status_garbage_returns_none():
-    with patch("rcc.bg.run_remote_capture") as cap:
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         cap.return_value.stdout = "not-a-number"
         assert bg.read_status(make_profile(), "r") is None
@@ -224,7 +224,7 @@ def test_wait_returns_status_when_session_ends():
     with (
         patch("rcc.bg.has_session", side_effect=[True, False]),
         patch("rcc.bg.read_status", return_value=7),
-        patch("rcc.bg.time.sleep"),
+        patch("time.sleep"),
     ):
         assert bg.wait(make_profile(), "r", poll=0) == 7
 

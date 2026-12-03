@@ -46,8 +46,7 @@ def test_cli_job_list_start_text_mode_includes_estimate(rcc_project: Path, monke
         for row in (queue, estimate)
     ]
     with (
-        patch("rcc.slurm.ensure_slurm"),
-        patch("rcc.slurm.run_remote_capture", side_effect=results),
+        patch("rcc.ssh.run_remote_capture", side_effect=results),
     ):
         result = runner.invoke(app, ["job", "list", "--start"])
     assert result.exit_code == 0, result.output

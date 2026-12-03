@@ -102,7 +102,7 @@ def test_submit_argv_preemptible_full_order():
 
 
 def test_submit_passes_preemptible_options(capsys):
-    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         cap.return_value.stdout = "Submitted batch job 1\n"
         cap.return_value.stderr = ""
@@ -112,7 +112,7 @@ def test_submit_passes_preemptible_options(capsys):
 
 
 def test_submit_result_exposes_job_id(capsys):
-    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         cap.return_value.stdout = "Submitted batch job 524614\n"
         cap.return_value.stderr = ""
@@ -122,7 +122,7 @@ def test_submit_result_exposes_job_id(capsys):
 
 
 def test_submit_result_failure_has_no_job_id(capsys):
-    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 1
         cap.return_value.stdout = ""
         cap.return_value.stderr = "sbatch: error: bad partition\n"
@@ -226,9 +226,8 @@ def test_submit_with_retry_resubmits_after_preemption(capsys):
         _cp("COMPLETED|0:0|None\n"),
     ]
     with (
-        patch("rcc.slurm.ensure_slurm"),
-        patch("rcc.slurm.run_remote_capture", side_effect=seq) as cap,
-        patch("rcc.slurm.time.sleep") as sleep,
+        patch("rcc.ssh.run_remote_capture", side_effect=seq) as cap,
+        patch("time.sleep") as sleep,
     ):
         code = slurm.submit_with_retry(
             make_profile(), "job.sh", [], retry_preempted=2, backoff=7, partition="preempt"
@@ -260,9 +259,8 @@ def test_submit_with_retry_exhausted_returns_preempted_code(capsys):
         _cp("PREEMPTED|0:9|Priority\n"),
     ]
     with (
-        patch("rcc.slurm.ensure_slurm"),
-        patch("rcc.slurm.run_remote_capture", side_effect=seq) as cap,
-        patch("rcc.slurm.time.sleep"),
+        patch("rcc.ssh.run_remote_capture", side_effect=seq) as cap,
+        patch("time.sleep"),
     ):
         code = slurm.submit_with_retry(make_profile(), "job.sh", [], retry_preempted=1, backoff=0)
     assert code == slurm.PREEMPTED_EXIT_CODE
@@ -284,9 +282,8 @@ def test_submit_with_retry_stops_on_real_failure():
         _cp("FAILED|3:0|None\n"),
     ]
     with (
-        patch("rcc.slurm.ensure_slurm"),
-        patch("rcc.slurm.run_remote_capture", side_effect=seq) as cap,
-        patch("rcc.slurm.time.sleep") as sleep,
+        patch("rcc.ssh.run_remote_capture", side_effect=seq) as cap,
+        patch("time.sleep") as sleep,
     ):
         code = slurm.submit_with_retry(make_profile(), "job.sh", [], retry_preempted=3)
     assert code == 3
@@ -296,9 +293,8 @@ def test_submit_with_retry_stops_on_real_failure():
 
 def test_submit_with_retry_sbatch_failure_is_returned_verbatim():
     with (
-        patch("rcc.slurm.ensure_slurm"),
-        patch("rcc.slurm.run_remote_capture") as cap,
-        patch("rcc.slurm.time.sleep") as sleep,
+        patch("rcc.ssh.run_remote_capture") as cap,
+        patch("time.sleep") as sleep,
     ):
         cap.return_value = subprocess.CompletedProcess([], 1, "", "sbatch: error\n")
         code = slurm.submit_with_retry(make_profile(), "job.sh", [], retry_preempted=3)
@@ -309,9 +305,8 @@ def test_submit_with_retry_sbatch_failure_is_returned_verbatim():
 def test_submit_with_retry_zero_is_plain_submit_and_wait():
     seq = [_cp("Submitted batch job 1\n"), _cp(""), _cp("PREEMPTED|0:15|Priority\n")]
     with (
-        patch("rcc.slurm.ensure_slurm"),
-        patch("rcc.slurm.run_remote_capture", side_effect=seq) as cap,
-        patch("rcc.slurm.time.sleep") as sleep,
+        patch("rcc.ssh.run_remote_capture", side_effect=seq) as cap,
+        patch("time.sleep") as sleep,
     ):
         assert slurm.submit_with_retry(make_profile(), "job.sh", []) == slurm.PREEMPTED_EXIT_CODE
     assert _sbatch_calls(cap) == 1
@@ -417,8 +412,7 @@ def test_partitions_lists_or_filters():
     # scontrol filters server-side; rcc just appends the name and parses what comes back.
     preempt_line = SCONTROL_PARTITIONS.splitlines()[1] + "\n"
     with (
-        patch("rcc.slurm.ensure_slurm"),
-        patch("rcc.slurm.run_remote_capture", return_value=_cp(preempt_line)) as cap,
+        patch("rcc.ssh.run_remote_capture", return_value=_cp(preempt_line)) as cap,
     ):
         rows = slurm.partitions(make_profile(), "preempt")
     assert [r.name for r in rows] == ["preempt"]
@@ -427,8 +421,7 @@ def test_partitions_lists_or_filters():
 
 def test_partitions_scontrol_error_raises():
     with (
-        patch("rcc.slurm.ensure_slurm"),
-        patch("rcc.slurm.run_remote_capture") as cap,
+        patch("rcc.ssh.run_remote_capture") as cap,
     ):
         cap.return_value = subprocess.CompletedProcess(
             [], 1, "", "Invalid partition name specified\n"
@@ -480,13 +473,13 @@ def test_tail_argv_filename_override():
 
 
 def test_ensure_slurm_ok():
-    with patch("rcc.slurm.run_remote_capture") as cap:
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         slurm.ensure_slurm(make_profile())  # no raise
 
 
 def test_ensure_slurm_raises_when_missing():
-    with patch("rcc.slurm.run_remote_capture") as cap:
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 1
         cap.return_value.stderr = ""
         with pytest.raises(RemoteError) as ei:
@@ -496,7 +489,7 @@ def test_ensure_slurm_raises_when_missing():
 
 
 def test_submit_prints_jobid(capsys):
-    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         cap.return_value.stdout = "Submitted batch job 12345\n"
         cap.return_value.stderr = ""
@@ -505,7 +498,7 @@ def test_submit_prints_jobid(capsys):
 
 
 def test_submit_surfaces_raw_output_when_unrecognized(capsys):
-    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         cap.return_value.stdout = "weird output"
         cap.return_value.stderr = ""
@@ -514,7 +507,7 @@ def test_submit_surfaces_raw_output_when_unrecognized(capsys):
 
 
 def test_submit_passes_extra_env_and_propagates_failure(capsys):
-    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 1
         cap.return_value.stdout = ""
         cap.return_value.stderr = "boom"
@@ -526,7 +519,7 @@ def test_submit_passes_extra_env_and_propagates_failure(capsys):
 
 
 def test_submit_dependency_passed_through(capsys):
-    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote_capture") as cap:
         cap.return_value.returncode = 0
         cap.return_value.stdout = "Submitted batch job 12345\n"
         cap.return_value.stderr = ""
@@ -541,9 +534,8 @@ def test_submit_wait_streams_and_propagates_exit_code():
     # --wait must stream (run_remote), not capture/parse, and return sbatch's
     # exit code verbatim (== the job's exit code).
     with (
-        patch("rcc.slurm.run_remote") as run,
-        patch("rcc.slurm.run_remote_capture") as cap,
-        patch("rcc.slurm.ensure_slurm"),
+        patch("rcc.ssh.run_remote") as run,
+        patch("rcc.ssh.run_remote_capture") as cap,
     ):
         run.return_value = 7
         assert slurm.submit(make_profile(), "job.sh", wait=True) == 7
@@ -577,8 +569,7 @@ def test_list_prints_running_job_once(capsys):
     )
     result = subprocess.CompletedProcess([], 0, output, "")
     with (
-        patch("rcc.slurm.run_remote_capture", return_value=result) as cap,
-        patch("rcc.slurm.ensure_slurm"),
+        patch("rcc.ssh.run_remote_capture", return_value=result) as cap,
     ):
         assert slurm.list_jobs(make_profile()) == 0
         assert cap.call_args.kwargs["script"] == slurm.squeue_script()
@@ -589,14 +580,14 @@ def test_list_prints_running_job_once(capsys):
 
 
 def test_status_runs_sacct():
-    with patch("rcc.slurm.run_remote") as run, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote") as run:
         run.return_value = 0
         slurm.status(make_profile(), "9")
         assert run.call_args.args[1] == ["sacct", "-j", "9", f"--format={slurm.SACCT_FORMAT}"]
 
 
 def test_cancel_runs_scancel():
-    with patch("rcc.slurm.run_remote") as run, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote") as run:
         run.return_value = 0
         slurm.cancel(make_profile(), "9")
         assert run.call_args.args[1] == ["scancel", "9"]
@@ -604,7 +595,7 @@ def test_cancel_runs_scancel():
 
 @pytest.mark.parametrize("dependency", ["afterok:42?afterany:43", ""])
 def test_update_passes_dependency_to_scontrol(dependency):
-    with patch("rcc.slurm.run_remote", return_value=3) as run, patch("rcc.slurm.ensure_slurm"):
+    with patch("rcc.ssh.run_remote", return_value=3) as run:
         assert slurm.update(make_profile(), "9_2", dependency) == 3
         assert run.call_args.args[1] == [
             "scontrol",
@@ -614,16 +605,14 @@ def test_update_passes_dependency_to_scontrol(dependency):
         ]
 
 
-def test_tail_does_not_detect_slurm():
-    # `tail` is universal — job tail must not pay for a Slurm detection round-trip.
-    with patch("rcc.slurm.run_remote") as run, patch("rcc.slurm.ensure_slurm") as det:
-        run.return_value = 0
-        slurm.tail(make_profile(), "9", follow=False, filename=None)
-        det.assert_not_called()
+def test_tail_does_not_detect_slurm(fake_remote):
+    # `tail` is universal: exactly one remote call, the tail itself -- no probe.
+    assert slurm.tail(make_profile(), "9", follow=False, filename=None) == 0
+    assert len(fake_remote) == 1 and fake_remote.argv()[0] == "tail"
 
 
 def test_tail_follow_sets_tty():
-    with patch("rcc.slurm.run_remote") as run:
+    with patch("rcc.ssh.run_remote") as run:
         run.return_value = 0
         slurm.tail(make_profile(), "9", follow=True, filename=None)
         assert run.call_args.kwargs["tty"] is True

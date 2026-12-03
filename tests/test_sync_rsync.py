@@ -231,7 +231,7 @@ def test_scoped_push_builds_per_path_rsync(rcc_project: Path, monkeypatch):
 
     with (
         patch("rcc.sync.shutil.which", side_effect=lambda n: f"/usr/bin/{n}"),
-        patch("rcc.sync.run_rsync_dry_run", side_effect=fake_dry_run),
+        patch("rcc._rsync.run_rsync_dry_run", side_effect=fake_dry_run),
     ):
         push(
             project_dir=rcc_project,
@@ -260,7 +260,7 @@ def test_scoped_pull_builds_per_path_rsync(rcc_project: Path, monkeypatch):
 
     with (
         patch("rcc.sync.shutil.which", side_effect=lambda n: f"/usr/bin/{n}"),
-        patch("rcc.sync.run_rsync_dry_run", side_effect=fake_dry_run),
+        patch("rcc._rsync.run_rsync_dry_run", side_effect=fake_dry_run),
     ):
         pull(
             project_dir=rcc_project,
@@ -297,8 +297,8 @@ def test_whole_push_threads_keep_remote_and_mirror(rcc_project: Path, monkeypatc
 
     with (
         patch("rcc.sync.shutil.which", side_effect=lambda n: f"/usr/bin/{n}"),
-        patch("rcc.sync.ensure_remote_dir"),
-        patch("rcc.sync.run_rsync_dry_run", side_effect=fake_dry_run),
+        patch("rcc.ssh.ensure_remote_dir"),
+        patch("rcc._rsync.run_rsync_dry_run", side_effect=fake_dry_run),
     ):
         push(
             project_dir=rcc_project,

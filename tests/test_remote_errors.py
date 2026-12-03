@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import subprocess
-from unittest.mock import patch
 
 import pytest
 
@@ -75,46 +74,35 @@ def test_stderr_can_be_left_out_of_the_message_when_already_shown():
 # ------------------- no pre-flight round trip before the real command ------------------- #
 
 
-def test_submit_result_makes_exactly_one_remote_call():
-    with patch(
-        "rcc.slurm.run_remote_capture", return_value=cp(0, stdout="Submitted batch job 7\n")
-    ) as cap:
-        assert slurm.submit_result(PROFILE, "job.sh", []).job_id == "7"
-    assert cap.call_count == 1
-    assert cap.call_args.args[1][0] == "sbatch"  # not "command -v sbatch"
+def test_submit_result_makes_exactly_one_remote_call(fake_remote):
+    fake_remote.reply(stdout="Submitted batch job 7\n")
+    assert slurm.submit_result(PROFILE, "job.sh", []).job_id == "7"
+    assert len(fake_remote) == 1
+    assert fake_remote.argv()[0] == "sbatch"  # not "command -v sbatch"
 
 
-def test_submit_result_turns_127_into_the_hint():
-    with (
-        patch(
-            "rcc.slurm.run_remote_capture",
-            return_value=cp(127, "bash: sbatch: command not found\n"),
-        ),
-        pytest.raises(RemoteError, match="does not appear to be installed") as ei,
-    ):
+def test_submit_result_turns_127_into_the_hint(fake_remote):
+    fake_remote.reply(stderr="bash: sbatch: command not found\n", code=127)
+    with pytest.raises(RemoteError, match="does not appear to be installed") as ei:
         slurm.submit_result(PROFILE, "job.sh", [])
     assert ei.value.exit_code == 127
 
 
-def test_queue_add_makes_exactly_one_remote_call():
-    with patch(
-        "rcc.slurm_queue.run_remote_capture", return_value=cp(0, stdout="Submitted batch job 9\n")
-    ) as cap:
-        assert slurm_queue.add(PROFILE, {"name": "x", "command": ["true"]})["id"] == 9
-    assert cap.call_count == 1 and cap.call_args.args[1][0] == "sbatch"
+def test_queue_add_makes_exactly_one_remote_call(fake_remote):
+    fake_remote.reply(stdout="Submitted batch job 9\n")
+    assert slurm_queue.add(PROFILE, {"name": "x", "command": ["true"]})["id"] == 9
+    assert len(fake_remote) == 1 and fake_remote.argv()[0] == "sbatch"
 
 
-def test_bg_start_makes_exactly_one_remote_call():
-    with patch("rcc.bg.run_remote_capture", return_value=cp(0)) as cap:
-        assert bg.start(PROFILE, "sweep", ["python", "train.py"]) == "sweep"
-    assert cap.call_count == 1 and cap.call_args.args[1][0] == "tmux"
+def test_bg_start_makes_exactly_one_remote_call(fake_remote):
+    assert bg.start(PROFILE, "sweep", ["python", "train.py"]) == "sweep"
+    assert len(fake_remote) == 1 and fake_remote.argv()[0] == "tmux"
+    assert "tmux new-session" in fake_remote.last.text
 
 
-def test_bg_start_turns_127_into_the_hint():
-    with (
-        patch("rcc.bg.run_remote_capture", return_value=cp(127, "tmux: command not found\n")),
-        pytest.raises(RemoteError, match="tmux .* does not appear to be installed") as ei,
-    ):
+def test_bg_start_turns_127_into_the_hint(fake_remote):
+    fake_remote.reply(stderr="tmux: command not found\n", code=127)
+    with pytest.raises(RemoteError, match="tmux .* does not appear to be installed") as ei:
         bg.start(PROFILE, "sweep", ["true"])
     assert ei.value.exit_code == 127
 
@@ -122,13 +110,12 @@ def test_bg_start_turns_127_into_the_hint():
 # --------------------------- previously swallowed --------------------------- #
 
 
-def test_status_json_no_longer_returns_empty_on_sacct_failure():
-    with (
-        patch("rcc.slurm.run_remote_capture", return_value=cp(1, "sacct: error: Invalid job id\n")),
-        pytest.raises(RemoteError, match="Invalid job id") as ei,
-    ):
+def test_status_json_no_longer_returns_empty_on_sacct_failure(fake_remote):
+    fake_remote.reply(stderr="sacct: error: Invalid job id\n", code=1)
+    with pytest.raises(RemoteError, match="Invalid job id") as ei:
         slurm.status_json(PROFILE, "999")
     assert ei.value.exit_code == 1
+    assert fake_remote.argv()[0] == "sacct"
 
 
 def test_streamed_failure_message_keeps_the_127_hint():

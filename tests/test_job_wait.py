@@ -100,8 +100,8 @@ def test_slurm_wait_polls_then_classifies():
     ]
     sacct_result = subprocess.CompletedProcess([], 0, "FAILED|3:0\n", "")
     with (
-        patch("rcc.slurm.run_remote_capture", side_effect=squeue_results + [sacct_result]),
-        patch("rcc.slurm.time.sleep"),
+        patch("rcc.ssh.run_remote_capture", side_effect=squeue_results + [sacct_result]),
+        patch("time.sleep"),
     ):
         assert slurm.wait(p, "123") == 3
 
@@ -110,8 +110,8 @@ def test_slurm_wait_returns_on_target_state():
     p = Profile(host="h", remote_dir="/r")
     running = subprocess.CompletedProcess([], 0, "RUNNING\n", "")
     with (
-        patch("rcc.slurm.run_remote_capture", return_value=running),
-        patch("rcc.slurm.time.sleep"),
+        patch("rcc.ssh.run_remote_capture", return_value=running),
+        patch("time.sleep"),
     ):
         assert slurm.wait(p, "123", on="RUNNING") == 0
 
@@ -120,8 +120,8 @@ def test_slurm_wait_timeout_returns_124():
     p = Profile(host="h", remote_dir="/r")
     running = subprocess.CompletedProcess([], 0, "RUNNING\n", "")
     with (
-        patch("rcc.slurm.run_remote_capture", return_value=running),
-        patch("rcc.slurm.time.sleep"),
+        patch("rcc.ssh.run_remote_capture", return_value=running),
+        patch("time.sleep"),
         patch("rcc.slurm.time.monotonic", side_effect=[0.0, 100.0]),
     ):
         assert slurm.wait(p, "123", timeout=5, poll=0) == 124
@@ -135,8 +135,8 @@ def test_slurm_wait_preempted_without_requeue():
     ]
     sacct_result = subprocess.CompletedProcess([], 0, "PREEMPTED|0:15|Priority\n", "")
     with (
-        patch("rcc.slurm.run_remote_capture", side_effect=squeue_results + [sacct_result]),
-        patch("rcc.slurm.time.sleep"),
+        patch("rcc.ssh.run_remote_capture", side_effect=squeue_results + [sacct_result]),
+        patch("time.sleep"),
     ):
         assert slurm.wait(p, "123") == slurm.PREEMPTED_EXIT_CODE
 
@@ -153,8 +153,8 @@ def test_slurm_wait_requeued_job_keeps_waiting_then_succeeds():
         [], 0, "PREEMPTED|0:15|Priority\nCOMPLETED|0:0|None\n", ""
     )
     with (
-        patch("rcc.slurm.run_remote_capture", side_effect=squeue_results + [sacct_result]) as cap,
-        patch("rcc.slurm.time.sleep"),
+        patch("rcc.ssh.run_remote_capture", side_effect=squeue_results + [sacct_result]) as cap,
+        patch("time.sleep"),
     ):
         result = slurm.wait_outcome(p, "123")
     assert result.exit_code == 0 and not result.timed_out
@@ -165,7 +165,7 @@ def test_slurm_wait_requeued_job_keeps_waiting_then_succeeds():
 def test_slurm_wait_outcome_on_state_has_no_outcome():
     p = Profile(host="h", remote_dir="/r")
     running = subprocess.CompletedProcess([], 0, "RUNNING\n", "")
-    with patch("rcc.slurm.run_remote_capture", return_value=running):
+    with patch("rcc.ssh.run_remote_capture", return_value=running):
         result = slurm.wait_outcome(p, "123", on="RUNNING")
     assert result == slurm.WaitResult(0, None)
 

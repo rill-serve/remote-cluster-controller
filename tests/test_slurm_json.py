@@ -223,8 +223,7 @@ def test_list_jobs_json_parses_squeue_output():
         "12346|eval|cpu|PENDING|0:00|None|Dependency|1:30|N/A|afterok:12345|a|2026-07-03T16:00:00|2",
     )
     with (
-        patch("rcc.slurm.run_remote_capture", return_value=_cap(squeue_out)),
-        patch("rcc.slurm.ensure_slurm"),
+        patch("rcc.ssh.run_remote_capture", return_value=_cap(squeue_out)),
     ):
         rows = slurm.list_jobs_json(PROFILE)
     assert [r["JobID"] for r in rows] == ["12345", "12346"]
@@ -257,8 +256,7 @@ def test_list_jobs_json_merges_estimates_without_removing_active_jobs():
     )
     estimates = _squeue_output("104|20:00", "102|N/A", "101_4|18:00")
     with (
-        patch("rcc.slurm.run_remote_capture", side_effect=[_cap(queue), _cap(estimates)]) as cap,
-        patch("rcc.slurm.ensure_slurm"),
+        patch("rcc.ssh.run_remote_capture", side_effect=[_cap(queue), _cap(estimates)]) as cap,
     ):
         rows = slurm.list_jobs_json(PROFILE, start=True)
     assert [(row["JobID"], row["StartTime"]) for row in rows] == [
@@ -273,8 +271,7 @@ def test_list_jobs_json_merges_estimates_without_removing_active_jobs():
 def test_list_jobs_json_surfaces_squeue_failure(capsys):
     result = _cap("", 1, "squeue: error: Communication connection failure\n")
     with (
-        patch("rcc.slurm.run_remote_capture", return_value=result),
-        patch("rcc.slurm.ensure_slurm"),
+        patch("rcc.ssh.run_remote_capture", return_value=result),
         pytest.raises(RemoteError, match="squeue exited non-zero") as error,
     ):
         slurm.list_jobs_json(PROFILE)
@@ -284,8 +281,7 @@ def test_list_jobs_json_surfaces_squeue_failure(capsys):
 
 def test_list_jobs_json_empty_when_no_jobs():
     with (
-        patch("rcc.slurm.run_remote_capture", return_value=_cap("")),
-        patch("rcc.slurm.ensure_slurm"),
+        patch("rcc.ssh.run_remote_capture", return_value=_cap("")),
     ):
         assert slurm.list_jobs_json(PROFILE) == []
 
@@ -298,8 +294,7 @@ def test_status_json_parses_sacct_with_steps():
         "524614.0|python|gpu|COMPLETED|00:59:00|0:0|None|10:00|10:59\n"
     )
     with (
-        patch("rcc.slurm.run_remote_capture", return_value=_cap(sacct_out)),
-        patch("rcc.slurm.ensure_slurm"),
+        patch("rcc.ssh.run_remote_capture", return_value=_cap(sacct_out)),
     ):
         rows = slurm.status_json(PROFILE, "524614")
     assert len(rows) == 3
@@ -315,8 +310,7 @@ def test_status_json_failed_job_exit_code():
         "9|boom|gpu|FAILED|00:01:00|3:0|OutOfMemory|10:00|10:01\n"
     )
     with (
-        patch("rcc.slurm.run_remote_capture", return_value=_cap(sacct_out)),
-        patch("rcc.slurm.ensure_slurm"),
+        patch("rcc.ssh.run_remote_capture", return_value=_cap(sacct_out)),
     ):
         rows = slurm.status_json(PROFILE, "9")
     assert rows[0]["State"] == "FAILED"

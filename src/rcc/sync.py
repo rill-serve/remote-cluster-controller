@@ -6,15 +6,12 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from rcc._paramiko_fallback import build_matcher, plan_pull_transfers, plan_push_transfers
-from rcc._rsync import (
-    build_rsync_argv,
-    format_dry_run_summary,
-    run_rsync,
-    run_rsync_dry_run,
-)
+from rcc import _rsync
+from rcc._rsync import build_rsync_argv, format_dry_run_summary
 from rcc.config import Profile
 from rcc.errors import ConfigError, MissingDependencyError
-from rcc.ssh import build_rsync_e_string, ensure_remote_dir, ensure_remote_path
+from rcc import ssh
+from rcc.ssh import build_rsync_e_string
 
 log = logging.getLogger(__name__)
 
@@ -153,7 +150,7 @@ def _sync(
 
     if _primary_available():
         if push:
-            ensure_remote_dir(profile)
+            ssh.ensure_remote_dir(profile)
             source: Path | str = project_dir
             destination = f"{profile.host}:{profile.remote_dir}"
         else:
@@ -223,7 +220,7 @@ def _push_path(
     )
     # rsync creates the leaf only if its parent exists (verified), so ensure it.
     if not dry_run:
-        ensure_remote_path(profile, remote_parent)
+        ssh.ensure_remote_path(profile, remote_parent)
     argv = build_rsync_argv(
         source=local_source,
         destination=f"{profile.host}:{remote_parent}",
@@ -285,10 +282,10 @@ def _pull_path(
 
 def _invoke(argv: list[str], *, dry_run: bool, label: str, direction: str) -> None:
     if dry_run:
-        summary = run_rsync_dry_run(argv)
+        summary = _rsync.run_rsync_dry_run(argv)
         print(format_dry_run_summary(summary, label=label, direction=direction))
         return
-    run_rsync(argv, label=label, direction=direction)
+    _rsync.run_rsync(argv, label=label, direction=direction)
 
 
 def _require_rsync_for_filters(filter_files: list[Path] | None) -> None:

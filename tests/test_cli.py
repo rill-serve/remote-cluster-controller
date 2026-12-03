@@ -59,7 +59,7 @@ def test_cli_push_host_override(rcc_project: Path, monkeypatch):
 
 def test_cli_run_passes_argv_through(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.commands.run.run_remote", return_value=0) as run_fn:
+    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
         result = runner.invoke(app, ["run", "--", "nvidia-smi", "-L"])
         assert result.exit_code == 0, result.output
         assert run_fn.call_args.args[1] == ["nvidia-smi", "-L"]
@@ -67,14 +67,14 @@ def test_cli_run_passes_argv_through(rcc_project: Path, monkeypatch):
 
 def test_cli_run_propagates_nonzero(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.commands.run.run_remote", return_value=42):
+    with patch("rcc.ssh.run_remote", return_value=42):
         result = runner.invoke(app, ["run", "--", "false"])
         assert result.exit_code == 42
 
 
 def test_cli_run_shell_mode_passes_script(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.commands.run.run_remote", return_value=0) as run_fn:
+    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
         result = runner.invoke(app, ["run", "-s", "squeue -u $USER | head"])
         assert result.exit_code == 0, result.output
         assert run_fn.call_args.kwargs["script"] == "squeue -u $USER | head"

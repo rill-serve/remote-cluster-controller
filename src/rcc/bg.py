@@ -23,15 +23,15 @@ import shlex
 import time
 from dataclasses import dataclass
 
+from rcc import ssh
 from rcc.config import Profile
 from rcc.errors import RemoteError
 from rcc.ssh import (
     check_ssh_connection,
     not_installed_error,
     quote_remote_dir,
-    run_remote,
-    run_remote_capture,
 )
+
 
 SESSION_PREFIX = "rcc-"
 RUN_DIR = ".rcc-runs"  # relative to remote_dir
@@ -185,7 +185,7 @@ def ensure_tmux(profile: Profile) -> None:
 
     ``start`` no longer pre-flights; it classifies tmux's own exit instead."""
 
-    result = run_remote_capture(profile, ["command", "-v", "tmux"])
+    result = ssh.run_remote_capture(profile, ["command", "-v", "tmux"])
     check_ssh_connection(profile, result)
     if result.returncode == 1 and not result.stderr.strip():
         raise RemoteError(
@@ -214,7 +214,7 @@ def start(
         launch_argv = start_script_argv(profile, name, script, env=env, cwd=cwd)
     else:
         launch_argv = start_argv(profile, name, argv, env=env, cwd=cwd)
-    result = run_remote_capture(profile, launch_argv)
+    result = ssh.run_remote_capture(profile, launch_argv)
     if result.returncode != 0:
         check_ssh_connection(profile, result)
         missing = not_installed_error(profile, result, "tmux (needed for detached runs)")
@@ -230,12 +230,12 @@ def start(
 
 
 def list_sessions(profile: Profile) -> list[SessionInfo]:
-    result = run_remote_capture(profile, [], script=list_sessions_script())
+    result = ssh.run_remote_capture(profile, [], script=list_sessions_script())
     return parse_sessions(result.stdout)
 
 
 def has_session(profile: Profile, name: str) -> bool:
-    return run_remote_capture(profile, has_session_argv(name)).returncode == 0
+    return ssh.run_remote_capture(profile, has_session_argv(name)).returncode == 0
 
 
 def exists(profile: Profile, name: str) -> bool:
@@ -251,12 +251,12 @@ def exists(profile: Profile, name: str) -> bool:
         f"tmux has-session -t {shlex.quote(session(name))} 2>/dev/null "
         f"|| test -e {shlex.quote(artifacts)}"
     )
-    return run_remote_capture(profile, [], script=script).returncode == 0
+    return ssh.run_remote_capture(profile, [], script=script).returncode == 0
 
 
 def read_status(profile: Profile, name: str) -> int | None:
     """Read the recorded exit code for a finished run, or None if unavailable."""
-    result = run_remote_capture(profile, ["cat", "--", status_path(profile, name)])
+    result = ssh.run_remote_capture(profile, ["cat", "--", status_path(profile, name)])
     if result.returncode != 0:
         return None
     try:
@@ -282,15 +282,15 @@ def wait(
 
 
 def stop(profile: Profile, name: str) -> int:
-    return run_remote(profile, kill_session_argv(name))
+    return ssh.run_remote(profile, kill_session_argv(name))
 
 
 def logs(profile: Profile, name: str, *, follow: bool) -> int:
-    return run_remote(profile, log_tail_argv(profile, name, follow=follow), tty=follow)
+    return ssh.run_remote(profile, log_tail_argv(profile, name, follow=follow), tty=follow)
 
 
 def attach(profile: Profile, name: str) -> int:
-    return run_remote(profile, attach_argv(name), tty=True)
+    return ssh.run_remote(profile, attach_argv(name), tty=True)
 
 
 def resolve_name(profile: Profile, name: str | None) -> str:

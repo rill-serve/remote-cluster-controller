@@ -15,7 +15,7 @@ runner = CliRunner()
 
 def test_run_env_flag_threads_to_remote(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.commands.run.run_remote", return_value=0) as run_fn:
+    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
         result = runner.invoke(
             app, ["run", "--env", "EPOCHS=10", "--env", "X=a b", "--", "python", "t.py"]
         )
@@ -33,7 +33,7 @@ def test_run_env_layers_over_profile_defaults(tmp_path: Path, monkeypatch):
     )
     (rcc / "rccignore").write_text("")
     monkeypatch.chdir(project)
-    with patch("rcc.commands.run.run_remote", return_value=0) as run_fn:
+    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
         result = runner.invoke(app, ["run", "--env", "B=20", "--env", "C=3", "--", "true"])
         assert result.exit_code == 0, result.output
         # CLI --env wins over profile env; profile defaults preserved otherwise
@@ -49,7 +49,7 @@ def test_run_env_file_is_loaded(tmp_path: Path, monkeypatch):
     env_file = tmp_path / "g.env"
     env_file.write_text('# comment\nFOO=bar\nexport BAZ="qu ux"\n')
     monkeypatch.chdir(project)
-    with patch("rcc.commands.run.run_remote", return_value=0) as run_fn:
+    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
         result = runner.invoke(app, ["run", "--env-file", str(env_file), "--", "true"])
         assert result.exit_code == 0, result.output
         assert run_fn.call_args.kwargs["env"] == {"FOO": "bar", "BAZ": "qu ux"}
@@ -57,7 +57,7 @@ def test_run_env_file_is_loaded(tmp_path: Path, monkeypatch):
 
 def test_run_cwd_threads_through(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.commands.run.run_remote", return_value=0) as run_fn:
+    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
         result = runner.invoke(app, ["run", "--cwd", "/srv/app/sub", "--", "ls"])
         assert result.exit_code == 0, result.output
         assert run_fn.call_args.kwargs["cwd"] == "/srv/app/sub"
@@ -96,7 +96,7 @@ def test_run_docker_profile_threads_target_and_env(tmp_path: Path, monkeypatch):
     )
     (rcc / "rccignore").write_text("")
     monkeypatch.chdir(project)
-    with patch("rcc.commands.run.run_remote", return_value=0) as run_fn:
+    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
         result = runner.invoke(
             app,
             [
@@ -127,7 +127,7 @@ def test_run_docker_profile_threads_target_and_env(tmp_path: Path, monkeypatch):
 
 def test_run_docker_image_override_implies_docker(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.commands.run.run_remote", return_value=0) as run_fn:
+    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
         result = runner.invoke(
             app,
             [
@@ -162,7 +162,7 @@ def test_run_docker_image_override_implies_docker(rcc_project: Path, monkeypatch
 
 def test_run_docker_container_override(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.commands.run.run_remote", return_value=0) as run_fn:
+    with patch("rcc.ssh.run_remote", return_value=0) as run_fn:
         result = runner.invoke(
             app,
             ["run", "--docker-container", "devbox", "--docker-workdir", "/w", "--", "python", "-V"],

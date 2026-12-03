@@ -117,8 +117,8 @@ def test_plan_pull_transfers_applies_ignore(tmp_path: Path):
 def test_push_prefers_rsync_when_available(rcc_project: Path):
     with (
         patch("rcc.sync.shutil.which", side_effect=lambda name: f"/usr/bin/{name}"),
-        patch("rcc.sync.ensure_remote_dir") as ensure,
-        patch("rcc.sync.run_rsync") as run_r,
+        patch("rcc.ssh.ensure_remote_dir") as ensure,
+        patch("rcc._rsync.run_rsync") as run_r,
     ):
         push(
             project_dir=rcc_project,
@@ -150,7 +150,7 @@ def test_push_falls_back_when_rsync_missing(rcc_project: Path):
 def test_pull_prefers_rsync_when_available(rcc_project: Path):
     with (
         patch("rcc.sync.shutil.which", side_effect=lambda name: f"/usr/bin/{name}"),
-        patch("rcc.sync.run_rsync_dry_run") as dry,
+        patch("rcc._rsync.run_rsync_dry_run") as dry,
     ):
         dry.return_value = DryRunSummary()
         pull(

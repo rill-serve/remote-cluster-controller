@@ -4,11 +4,10 @@ from pathlib import Path
 
 import typer
 
-from rcc import bg, gpu
+from rcc import bg, gpu, ssh
 from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.errors import RemoteError
 from rcc.runplan import DETACH, TEE, RunOptions, RunPlan, plan_run, write_result_json
-from rcc.ssh import run_remote, run_remote_tee
 
 
 def run(
@@ -200,7 +199,7 @@ def execute(plan: RunPlan) -> None:
         )
         return
     if plan.mode == TEE:
-        completed = run_remote_tee(
+        completed = ssh.run_remote_tee(
             profile,
             plan.argv,
             script=plan.script,
@@ -214,7 +213,7 @@ def execute(plan: RunPlan) -> None:
         if completed.returncode != 0:
             raise RemoteError("remote command exited non-zero", exit_code=completed.returncode)
         return
-    code = run_remote(
+    code = ssh.run_remote(
         profile,
         plan.argv,
         script=plan.script,
