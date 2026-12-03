@@ -2,7 +2,7 @@
 
 Notable changes to `rcc`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 a version appears here when its git tag is cut (see README → Releasing). Design notes for the
-larger pieces live under `docs/superpowers/specs/`.
+larger pieces are in the README (→ Design).
 
 ## [0.4.0] — unreleased
 
@@ -35,7 +35,8 @@ larger pieces live under `docs/superpowers/specs/`.
   `.rcc/ledger.jsonl` (time, profile, host, name/JOBID, command as typed, the flags that explain
   its fate; `--retry-on-preempt` records each attempt). `--tail`, `--profile`, `--json`. Writing is
   best-effort; a launch that never started leaves no line.
-- README: an exit-code table; design notes for the queue/GPU work and for preemptible partitions.
+- README: an exit-code table; a Design section with the decisions behind the queue/GPU work and
+  preemptible partitions.
 
 ### Fixed
 
@@ -52,6 +53,9 @@ larger pieces live under `docs/superpowers/specs/`.
 
 ### Changed
 
+- **README is the single reference again.** The `docs/` reference pages (sync, run, queue, slurm,
+  ps/ledger) are folded back into it as full sections and the design specs are condensed into its
+  Design section; `docs/` is removed. The specs' full text stays in the git history.
 - Usage errors exit `2` everywhere (typer's own option errors included). A missing tool on the
   host (`sbatch`, `tmux`, `python3`) is reported as `127` with a hint, judged from the command's
   own exit instead of a `command -v` round trip before every verb.
