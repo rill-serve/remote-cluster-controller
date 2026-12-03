@@ -9,7 +9,6 @@ the SSH-backed ops (mocked).
 from __future__ import annotations
 
 import subprocess
-from unittest.mock import patch
 
 import pytest
 
@@ -217,15 +216,13 @@ def _squeue_output(*rows: str) -> str:
     return "\n".join(row.replace("|", "\x1f") for row in rows)
 
 
-def test_list_jobs_json_parses_squeue_output():
+def test_list_jobs_json_parses_squeue_output(fake_remote):
     squeue_out = _squeue_output(
         "12345|train|gpu|RUNNING|5:00|node01|None|1:30|2026-07-03T17:00:00||a|2026-07-03T16:00:00|1",
         "12346|eval|cpu|PENDING|0:00|None|Dependency|1:30|N/A|afterok:12345|a|2026-07-03T16:00:00|2",
     )
-    with (
-        patch("rcc.ssh.run_remote_capture", return_value=_cap(squeue_out)),
-    ):
-        rows = slurm.list_jobs_json(PROFILE)
+    fake_remote.replies(_cap(squeue_out))
+    rows = slurm.list_jobs_json(PROFILE)
     assert [r["JobID"] for r in rows] == ["12345", "12346"]
     assert rows[0]["ok"] is None
     assert "exit_code" not in rows[0]  # squeue output has no ExitCode field
@@ -247,7 +244,7 @@ def test_list_jobs_json_parses_squeue_output():
     }
 
 
-def test_list_jobs_json_merges_estimates_without_removing_active_jobs():
+def test_list_jobs_json_merges_estimates_without_removing_active_jobs(fake_remote):
     queue = _squeue_output(
         "100|train|gpu|RUNNING|5:00|node01|None|1:30|17:00||a|16:00|1",
         "101_4|eval|cpu|PENDING|0:00||Priority|1:30|Unknown||a|16:00|1",
@@ -255,48 +252,39 @@ def test_list_jobs_json_merges_estimates_without_removing_active_jobs():
         "103|eval|cpu|PENDING|0:00||Priority|1:30|None||a|16:00|1",
     )
     estimates = _squeue_output("104|20:00", "102|N/A", "101_4|18:00")
-    with (
-        patch("rcc.ssh.run_remote_capture", side_effect=[_cap(queue), _cap(estimates)]) as cap,
-    ):
-        rows = slurm.list_jobs_json(PROFILE, start=True)
+    fake_remote.replies(*[_cap(queue), _cap(estimates)])
+    rows = slurm.list_jobs_json(PROFILE, start=True)
     assert [(row["JobID"], row["StartTime"]) for row in rows] == [
         ("100", "17:00"),
         ("101_4", "18:00"),
         ("102", None),
         ("103", None),
     ]
-    assert "--start" in cap.call_args.kwargs["script"]
+    assert "--start" in fake_remote.last.script
 
 
-def test_list_jobs_json_surfaces_squeue_failure(capsys):
-    result = _cap("", 1, "squeue: error: Communication connection failure\n")
-    with (
-        patch("rcc.ssh.run_remote_capture", return_value=result),
-        pytest.raises(RemoteError, match="squeue exited non-zero") as error,
-    ):
+def test_list_jobs_json_surfaces_squeue_failure(fake_remote, capsys):
+    fake_remote.replies(_cap("", 1, "squeue: error: Communication connection failure\n"))
+    with pytest.raises(RemoteError, match="squeue exited non-zero") as error:
         slurm.list_jobs_json(PROFILE)
     assert error.value.exit_code == 1
     assert "Communication connection failure" in capsys.readouterr().err
 
 
-def test_list_jobs_json_empty_when_no_jobs():
-    with (
-        patch("rcc.ssh.run_remote_capture", return_value=_cap("")),
-    ):
-        assert slurm.list_jobs_json(PROFILE) == []
+def test_list_jobs_json_empty_when_no_jobs(fake_remote):
+    fake_remote.replies(_cap(""))
+    assert slurm.list_jobs_json(PROFILE) == []
 
 
-def test_status_json_parses_sacct_with_steps():
+def test_status_json_parses_sacct_with_steps(fake_remote):
     sacct_out = (
         "JobID|JobName|Partition|State|Elapsed|ExitCode|Reason|Start|End\n"
         "524614|train|gpu|COMPLETED|01:00:00|0:0|None|10:00|11:00\n"
         "524614.batch|batch|gpu|COMPLETED|01:00:00|0:0|None|10:00|11:00\n"
         "524614.0|python|gpu|COMPLETED|00:59:00|0:0|None|10:00|10:59\n"
     )
-    with (
-        patch("rcc.ssh.run_remote_capture", return_value=_cap(sacct_out)),
-    ):
-        rows = slurm.status_json(PROFILE, "524614")
+    fake_remote.replies(_cap(sacct_out))
+    rows = slurm.status_json(PROFILE, "524614")
     assert len(rows) == 3
     assert rows[0]["JobID"] == "524614"
     assert rows[1]["JobID"] == "524614.batch"
@@ -304,15 +292,13 @@ def test_status_json_parses_sacct_with_steps():
     assert rows[0]["exit_code"] == 0
 
 
-def test_status_json_failed_job_exit_code():
+def test_status_json_failed_job_exit_code(fake_remote):
     sacct_out = (
         "JobID|JobName|Partition|State|Elapsed|ExitCode|Reason|Start|End\n"
         "9|boom|gpu|FAILED|00:01:00|3:0|OutOfMemory|10:00|10:01\n"
     )
-    with (
-        patch("rcc.ssh.run_remote_capture", return_value=_cap(sacct_out)),
-    ):
-        rows = slurm.status_json(PROFILE, "9")
+    fake_remote.replies(_cap(sacct_out))
+    rows = slurm.status_json(PROFILE, "9")
     assert rows[0]["State"] == "FAILED"
     assert rows[0]["exit_code"] == 3
     assert rows[0]["ok"] is False
