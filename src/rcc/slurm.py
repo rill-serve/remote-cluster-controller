@@ -49,9 +49,31 @@ def submit_argv(
     *,
     wait: bool = False,
     dependency: str | None = None,
+    partition: str | None = None,
+    qos: str | None = None,
+    requeue: bool | None = None,
+    signal: str | None = None,
 ) -> list[str]:
-    """Build the sbatch argv for ``job submit``."""
+    """Build the sbatch argv for ``job submit``.
+
+    ``partition``/``qos``/``requeue``/``signal`` are passed through verbatim.
+    sbatch command-line options override the script's ``#SBATCH`` directives, so
+    a profile or CLI flag can target a preemptible partition (``-p preempt``),
+    ask Slurm to requeue the job after preemption (``--requeue``) and request a
+    warning signal before the kill (``--signal=B:USR1@120``) without editing the
+    script. ``requeue=None`` omits the flag and leaves the cluster default alone.
+    """
     argv: list[str] = ["sbatch"]
+    if partition:
+        argv.append(f"--partition={partition}")
+    if qos:
+        argv.append(f"--qos={qos}")
+    if requeue is True:
+        argv.append("--requeue")
+    elif requeue is False:
+        argv.append("--no-requeue")
+    if signal:
+        argv.append(f"--signal={signal}")
     if extra_env:
         exports = ",".join(f"{key}={value}" for key, value in extra_env)
         argv.append(f"--export=ALL,{exports}")
@@ -98,6 +120,60 @@ def ensure_slurm(profile: Profile) -> None:
         )
 
 
+@dataclass(frozen=True)
+class SubmitResult:
+    exit_code: int
+    job_id: str | None = None  # parsed JOBID; None for --wait (streamed) or unrecognized output
+
+
+def submit_result(
+    profile: Profile,
+    script: str,
+    extra_env: list[tuple[str, str]] | None = None,
+    *,
+    wait: bool = False,
+    dependency: str | None = None,
+    partition: str | None = None,
+    qos: str | None = None,
+    requeue: bool | None = None,
+    signal: str | None = None,
+) -> SubmitResult:
+    """Submit and report both the exit code and the parsed JOBID.
+
+    Prints the ``Submitted batch job <id>`` line (or sbatch's raw output if
+    unrecognized) exactly as before, so callers that need the id (a submit →
+    wait → resubmit loop, say) get it without re-parsing what was printed.
+    """
+    ensure_slurm(profile)
+    argv = submit_argv(
+        script,
+        extra_env,
+        wait=wait,
+        dependency=dependency,
+        partition=partition,
+        qos=qos,
+        requeue=requeue,
+        signal=signal,
+    )
+    if wait:
+        # sbatch --wait blocks until the job completes and exits with the job's
+        # exit code. Stream (don't capture) so the user sees the JOBID at once
+        # and can interrupt the wait; propagate the exit code to close the
+        # submit -> monitor loop.
+        return SubmitResult(exit_code=run_remote(profile, argv))
+    result = run_remote_capture(profile, argv)
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        return SubmitResult(exit_code=result.returncode)
+    job_id = parse_job_id(result.stdout)
+    if job_id is not None:
+        print(f"Submitted batch job {job_id}")
+    else:
+        # Unrecognized sbatch output — surface it verbatim rather than swallow it.
+        sys.stdout.write(result.stdout)
+    return SubmitResult(exit_code=0, job_id=job_id)
+
+
 def submit(
     profile: Profile,
     script: str,
@@ -105,26 +181,23 @@ def submit(
     *,
     wait: bool = False,
     dependency: str | None = None,
+    partition: str | None = None,
+    qos: str | None = None,
+    requeue: bool | None = None,
+    signal: str | None = None,
 ) -> int:
-    ensure_slurm(profile)
-    argv = submit_argv(script, extra_env, wait=wait, dependency=dependency)
-    if wait:
-        # sbatch --wait blocks until the job completes and exits with the job's
-        # exit code. Stream (don't capture) so the user sees the JOBID at once
-        # and can interrupt the wait; propagate the exit code to close the
-        # submit -> monitor loop.
-        return run_remote(profile, argv)
-    result = run_remote_capture(profile, argv)
-    if result.returncode != 0:
-        sys.stderr.write(result.stderr)
-        return result.returncode
-    job_id = parse_job_id(result.stdout)
-    if job_id is not None:
-        print(f"Submitted batch job {job_id}")
-    else:
-        # Unrecognized sbatch output — surface it verbatim rather than swallow it.
-        sys.stdout.write(result.stdout)
-    return 0
+    """Exit-code view of :func:`submit_result`."""
+    return submit_result(
+        profile,
+        script,
+        extra_env,
+        wait=wait,
+        dependency=dependency,
+        partition=partition,
+        qos=qos,
+        requeue=requeue,
+        signal=signal,
+    ).exit_code
 
 
 def list_jobs(profile: Profile) -> int:

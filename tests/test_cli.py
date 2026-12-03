@@ -126,6 +126,55 @@ def test_cli_job_submit_wait_propagates_job_exit_code(rcc_project: Path, monkeyp
         assert result.exit_code == 7
 
 
+def test_cli_job_submit_preemptible_options(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    argv = [
+        "job",
+        "submit",
+        "job.sh",
+        "-p",
+        "preempt",
+        "--qos",
+        "low",
+        "--requeue",
+        "--signal",
+        "B:USR1@120",
+    ]
+    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+        result = runner.invoke(app, argv)
+        assert result.exit_code == 0, result.output
+        kw = submit_fn.call_args.kwargs
+        assert kw["partition"] == "preempt"
+        assert kw["qos"] == "low"
+        assert kw["requeue"] is True
+        assert kw["signal"] == "B:USR1@120"
+
+
+def test_cli_job_submit_no_requeue(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+        result = runner.invoke(app, ["job", "submit", "job.sh", "--no-requeue"])
+        assert result.exit_code == 0, result.output
+        assert submit_fn.call_args.kwargs["requeue"] is False
+
+
+def test_cli_job_submit_default_leaves_requeue_to_cluster(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+        runner.invoke(app, ["job", "submit", "job.sh"])
+        assert submit_fn.call_args.kwargs["requeue"] is None
+
+
+def test_cli_job_submit_requeue_conflict(rcc_project: Path, monkeypatch):
+    # Same convention as a bad --extra-env: the wrapper reports the usage error.
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.submit") as submit_fn:
+        result = runner.invoke(app, ["job", "submit", "job.sh", "--requeue", "--no-requeue"])
+    assert result.exit_code != 0
+    assert "mutually exclusive" in result.output
+    submit_fn.assert_not_called()
+
+
 def test_cli_job_list_calls_slurm(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
     with patch("rcc.slurm.list_jobs", return_value=0) as fn:

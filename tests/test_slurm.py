@@ -56,6 +56,80 @@ def test_submit_argv_combined_order():
     ]
 
 
+# ------------------------- preemptible pass-through ------------------------ #
+
+
+def test_submit_argv_partition_qos_signal():
+    argv = slurm.submit_argv("job.sh", [], partition="preempt", qos="preempt", signal="B:USR1@120")
+    assert argv == [
+        "sbatch",
+        "--partition=preempt",
+        "--qos=preempt",
+        "--signal=B:USR1@120",
+        "job.sh",
+    ]
+
+
+def test_submit_argv_requeue_tri_state():
+    assert "--requeue" in slurm.submit_argv("job.sh", [], requeue=True)
+    assert "--no-requeue" in slurm.submit_argv("job.sh", [], requeue=False)
+    argv = slurm.submit_argv("job.sh", [])
+    assert "--requeue" not in argv and "--no-requeue" not in argv  # cluster default wins
+
+
+def test_submit_argv_preemptible_full_order():
+    # resource/requeue/signal options first, then the pre-existing order.
+    argv = slurm.submit_argv(
+        "job.sh",
+        [("E", "2")],
+        wait=True,
+        dependency="afterok:1",
+        partition="preempt",
+        requeue=True,
+        signal="B:USR1@60",
+    )
+    assert argv == [
+        "sbatch",
+        "--partition=preempt",
+        "--requeue",
+        "--signal=B:USR1@60",
+        "--export=ALL,E=2",
+        "--dependency=afterok:1",
+        "--wait",
+        "job.sh",
+    ]
+
+
+def test_submit_passes_preemptible_options(capsys):
+    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+        cap.return_value.returncode = 0
+        cap.return_value.stdout = "Submitted batch job 1\n"
+        cap.return_value.stderr = ""
+        assert slurm.submit(make_profile(), "job.sh", partition="preempt", requeue=True) == 0
+        sent = cap.call_args.args[1]
+        assert "--partition=preempt" in sent and "--requeue" in sent
+
+
+def test_submit_result_exposes_job_id(capsys):
+    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+        cap.return_value.returncode = 0
+        cap.return_value.stdout = "Submitted batch job 524614\n"
+        cap.return_value.stderr = ""
+        result = slurm.submit_result(make_profile(), "job.sh", [])
+    assert result == slurm.SubmitResult(exit_code=0, job_id="524614")
+    assert "Submitted batch job 524614" in capsys.readouterr().out
+
+
+def test_submit_result_failure_has_no_job_id(capsys):
+    with patch("rcc.slurm.run_remote_capture") as cap, patch("rcc.slurm.ensure_slurm"):
+        cap.return_value.returncode = 1
+        cap.return_value.stdout = ""
+        cap.return_value.stderr = "sbatch: error: bad partition\n"
+        result = slurm.submit_result(make_profile(), "job.sh", [])
+    assert result == slurm.SubmitResult(exit_code=1, job_id=None)
+    assert "bad partition" in capsys.readouterr().err
+
+
 def test_squeue_script_uses_user_and_fixed_format():
     s = slurm.squeue_script()
     assert "id -un" in s

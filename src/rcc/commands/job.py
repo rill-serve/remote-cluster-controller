@@ -46,14 +46,55 @@ def submit(
         metavar="TYPE:JOBID",
         help="Pass --dependency=<...> through to sbatch, e.g. afterok:524614.",
     ),
+    partition: str | None = typer.Option(
+        None,
+        "--partition",
+        "-p",
+        help="Submit to this partition (overrides the script's #SBATCH -p), "
+        "e.g. a preemptible one.",
+    ),
+    qos: str | None = typer.Option(None, "--qos", help="Request this QOS (sbatch --qos)."),
+    requeue: bool = typer.Option(
+        False,
+        "--requeue",
+        help="Make the job eligible for requeue after preemption/node failure "
+        "(sbatch --requeue). Only for scripts that resume from a checkpoint.",
+    ),
+    no_requeue: bool = typer.Option(
+        False, "--no-requeue", help="Never requeue (sbatch --no-requeue)."
+    ),
+    signal: str | None = typer.Option(
+        None,
+        "--signal",
+        metavar="[B:]SIG@SECONDS",
+        help="Have Slurm signal the job before it is killed/time-limited, "
+        "e.g. B:USR1@120 to checkpoint. Passed to sbatch --signal.",
+    ),
     profile: str | None = typer.Option(None, "--profile"),
     host: str | None = typer.Option(None, "--host"),
     remote_dir: str | None = typer.Option(None, "--remote-dir"),
 ) -> None:
-    """Submit a Slurm batch script (sbatch) and print the allocated JOBID."""
-    env = [_split_env(item) for item in (extra_env or [])]
+    """Submit a Slurm batch script (sbatch) and print the allocated JOBID.
+
+    sbatch command-line options override the script's ``#SBATCH`` directives, so
+    ``--partition``/``--qos``/``--requeue``/``--signal`` retarget a script (e.g.
+    at a preemptible partition, with a checkpoint signal) without editing it.
+    """
+    if requeue and no_requeue:
+        raise typer.BadParameter("--requeue and --no-requeue are mutually exclusive")
     resolved = _resolve(profile, host, remote_dir)
-    code = slurm.submit(resolved, script, env, wait=wait, dependency=dependency)
+    env = [_split_env(item) for item in (extra_env or [])]
+    code = slurm.submit(
+        resolved,
+        script,
+        env,
+        wait=wait,
+        dependency=dependency,
+        partition=partition,
+        qos=qos,
+        requeue=True if requeue else False if no_requeue else None,
+        signal=signal,
+    )
     if code != 0:
         raise RemoteError("sbatch exited non-zero", exit_code=code)
 
