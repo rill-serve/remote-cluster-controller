@@ -52,7 +52,7 @@ def test_cli_job_verbs_that_read_remote_dir_require_it(
     _user_profile_without_remote_dir(tmp_path, monkeypatch)
     stubs = {
         "rcc.slurm.tail": 0,
-        "rcc.slurm.submit": 0,
+        "rcc.slurm.submit_result": slurm.SubmitResult(0, None),
         "rcc.slurm.list_jobs": 0,
         "rcc.slurm.status": 0,
         "rcc.slurm.cancel": 0,

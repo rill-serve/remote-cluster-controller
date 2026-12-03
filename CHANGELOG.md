@@ -28,6 +28,13 @@ larger pieces live under `docs/superpowers/specs/`.
     preempted without a requeue (for clusters that do not allow `--requeue`).
   - `job partitions [NAME] [--json]` lists partitions and whether they are preemptible.
 - `job list --start` (pending start estimates); `job update --dependency`.
+- **`rcc ps`**: every profile the project configures, one view — tmux sessions from `run --detach`
+  plus the queue (`q`, whichever backend the host resolves to). Hosts probed in parallel; an
+  unreachable one is reported in place instead of failing the view. `-l`, `--json`.
+- **`rcc ledger`**: every `run --detach`, `q add` and `job submit` appends a line to
+  `.rcc/ledger.jsonl` (time, profile, host, name/JOBID, command as typed, the flags that explain
+  its fate; `--retry-on-preempt` records each attempt). `--tail`, `--profile`, `--json`. Writing is
+  best-effort; a launch that never started leaves no line.
 - README: an exit-code table; design notes for the queue/GPU work and for preemptible partitions.
 
 ### Fixed

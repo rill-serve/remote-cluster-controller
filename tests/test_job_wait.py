@@ -261,7 +261,7 @@ def test_cli_job_submit_retry_on_preempt_calls_loop(rcc_project: Path, monkeypat
     ]
     with (
         patch("rcc.slurm.submit_with_retry", return_value=0) as loop,
-        patch("rcc.slurm.submit") as plain,
+        patch("rcc.slurm.submit_result") as plain,
     ):
         invoked = runner.invoke(app, argv)
         assert invoked.exit_code == 0, invoked.output
@@ -285,7 +285,7 @@ def test_cli_job_submit_wait_exit_125_is_not_called_preemption(rcc_project: Path
     # sbatch --wait propagates the job's own exit code; a script that exits 125
     # is a plain failure, not a preemption report.
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.submit", return_value=125):
+    with patch("rcc.slurm.submit_result", return_value=slurm.SubmitResult(125, None)):
         invoked = runner.invoke(app, ["job", "submit", "job.sh", "-W"])
     assert invoked.exit_code == 125
     assert "sbatch exited non-zero" in invoked.output
@@ -296,7 +296,7 @@ def test_cli_job_submit_without_retry_uses_plain_submit(rcc_project: Path, monke
     # The default path is untouched: no --retry-on-preempt -> slurm.submit, not the loop.
     monkeypatch.chdir(rcc_project)
     with (
-        patch("rcc.slurm.submit", return_value=0) as plain,
+        patch("rcc.slurm.submit_result", return_value=slurm.SubmitResult(0, None)) as plain,
         patch("rcc.slurm.submit_with_retry") as loop,
     ):
         invoked = runner.invoke(app, ["job", "submit", "job.sh", "-W"])

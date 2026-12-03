@@ -7,6 +7,7 @@ from unittest.mock import patch
 from typer.testing import CliRunner
 
 from rcc.cli import app
+from rcc.slurm import SubmitResult
 
 runner = CliRunner()
 
@@ -87,7 +88,7 @@ def test_cli_run_shell_mode_rejects_extra_args(rcc_project: Path, monkeypatch):
 
 def test_cli_job_submit_calls_slurm(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+    with patch("rcc.slurm.submit_result", return_value=SubmitResult(0, "123")) as submit_fn:
         result = runner.invoke(app, ["job", "submit", "job.sh", "--extra-env", "FOO=bar"])
         assert result.exit_code == 0, result.output
         assert submit_fn.call_args.args[1] == "job.sh"
@@ -104,14 +105,14 @@ def test_cli_job_submit_bad_env(rcc_project: Path, monkeypatch):
 
 def test_cli_job_submit_propagates_nonzero(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.submit", return_value=1):
+    with patch("rcc.slurm.submit_result", return_value=SubmitResult(1, None)):
         result = runner.invoke(app, ["job", "submit", "job.sh"])
         assert result.exit_code == 1
 
 
 def test_cli_job_submit_wait_and_dependency(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+    with patch("rcc.slurm.submit_result", return_value=SubmitResult(0, None)) as submit_fn:
         result = runner.invoke(app, ["job", "submit", "job.sh", "-W", "--dependency", "afterok:1"])
         assert result.exit_code == 0, result.output
         assert submit_fn.call_args.kwargs["wait"] is True
@@ -120,7 +121,7 @@ def test_cli_job_submit_wait_and_dependency(rcc_project: Path, monkeypatch):
 
 def test_cli_job_submit_wait_propagates_job_exit_code(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.submit", return_value=7):
+    with patch("rcc.slurm.submit_result", return_value=SubmitResult(7, None)):
         result = runner.invoke(app, ["job", "submit", "job.sh", "--wait"])
         assert result.exit_code == 7
 
@@ -139,7 +140,7 @@ def test_cli_job_submit_preemptible_options(rcc_project: Path, monkeypatch):
         "--signal",
         "B:USR1@120",
     ]
-    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+    with patch("rcc.slurm.submit_result", return_value=SubmitResult(0, "123")) as submit_fn:
         result = runner.invoke(app, argv)
         assert result.exit_code == 0, result.output
         kw = submit_fn.call_args.kwargs
@@ -151,7 +152,7 @@ def test_cli_job_submit_preemptible_options(rcc_project: Path, monkeypatch):
 
 def test_cli_job_submit_no_requeue(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+    with patch("rcc.slurm.submit_result", return_value=SubmitResult(0, "123")) as submit_fn:
         result = runner.invoke(app, ["job", "submit", "job.sh", "--no-requeue"])
         assert result.exit_code == 0, result.output
         assert submit_fn.call_args.kwargs["requeue"] is False
@@ -159,7 +160,7 @@ def test_cli_job_submit_no_requeue(rcc_project: Path, monkeypatch):
 
 def test_cli_job_submit_default_leaves_requeue_to_cluster(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+    with patch("rcc.slurm.submit_result", return_value=SubmitResult(0, "123")) as submit_fn:
         runner.invoke(app, ["job", "submit", "job.sh"])
         assert submit_fn.call_args.kwargs["requeue"] is None
 
@@ -167,7 +168,7 @@ def test_cli_job_submit_default_leaves_requeue_to_cluster(rcc_project: Path, mon
 def test_cli_job_submit_requeue_conflict(rcc_project: Path, monkeypatch):
     # Same convention as a bad --extra-env (typer's own option errors): exit 2.
     monkeypatch.chdir(rcc_project)
-    with patch("rcc.slurm.submit") as submit_fn:
+    with patch("rcc.slurm.submit_result") as submit_fn:
         result = runner.invoke(app, ["job", "submit", "job.sh", "--requeue", "--no-requeue"])
     assert result.exit_code == 2
     assert "mutually exclusive" in result.output
@@ -189,7 +190,7 @@ def _slurm_project(tmp_path: Path) -> Path:
 
 def test_cli_job_submit_uses_profile_slurm_and_env_defaults(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(_slurm_project(tmp_path))
-    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+    with patch("rcc.slurm.submit_result", return_value=SubmitResult(0, "123")) as submit_fn:
         result = runner.invoke(app, ["job", "submit", "job.sh"])
         assert result.exit_code == 0, result.output
     kw = submit_fn.call_args.kwargs
@@ -215,7 +216,7 @@ def test_cli_job_submit_cli_overrides_profile_slurm(tmp_path: Path, monkeypatch)
         "--extra-env",
         "EPOCHS=3",
     ]
-    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+    with patch("rcc.slurm.submit_result", return_value=SubmitResult(0, "123")) as submit_fn:
         result = runner.invoke(app, argv)
         assert result.exit_code == 0, result.output
     kw = submit_fn.call_args.kwargs
@@ -276,7 +277,7 @@ def test_cli_jobs_accept_user_profiles_outside_projects(
         patch("rcc.slurm.list_jobs_json", return_value=[]) as list_fn,
         patch("rcc.slurm.status", return_value=0) as status_fn,
         patch("rcc.slurm.tail", return_value=0) as tail_fn,
-        patch("rcc.slurm.submit") as submit_fn,
+        patch("rcc.slurm.submit_result") as submit_fn,
     ):
         for args in (
             ["list", "--json"],

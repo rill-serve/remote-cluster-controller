@@ -20,10 +20,17 @@ from pathlib import Path
 
 import typer
 
-from rcc import queue, slurm_queue, ssh
-from rcc.config import Profile
-from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
+from rcc import ledger, queue, slurm_queue, ssh
+from rcc.config import Profile, resolve_profile_name
+from rcc.context import (
+    HostOpt,
+    ProfileOpt,
+    RemoteDirOpt,
+    merge_cli_overrides,
+    resolve_profile_cli,
+)
 from rcc.errors import RemoteError
+from rcc.runplan import split_env
 
 
 def _backend_option(help_text: str | None = None) -> typer.Option:
@@ -129,6 +136,31 @@ def add(
     result = target.add(resolved, plan.spec, after=list(after or []))
     if plan.backend == "ssh":
         queue.ensure_daemon(resolved, slots=resolved.queue_slots)
+    ledger.record(
+        Path.cwd(),
+        {
+            "kind": "queue",
+            "backend": plan.backend,
+            "profile": resolve_profile_name(
+                Path.cwd(),
+                profile_name=merge_cli_overrides(
+                    profile=profile, host=host, remote_dir=remote_dir
+                ).profile,
+            ),
+            "host": resolved.host,
+            "remote_dir": resolved.remote_dir,
+            "id": result.get("id"),
+            "name": result.get("name") or plan.spec["name"],
+            # What the user asked for, not the docker/bash wrapper the spec carries.
+            "command": shell if shell is not None else list(ctx.args),
+            "cwd": plan.spec.get("cwd"),
+            "gpus": gpus,
+            "docker": plan.spec.get("image"),
+            "after": list(after or []),
+            "env": dict(split_env(item) for item in env or []),
+            "env_file": str(env_file) if env_file is not None else None,
+        },
+    )
     dep = ""
     if result.get("after"):
         dep = " after " + ", ".join(str(jid) for jid in result["after"])

@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from pathlib import Path
 
 import typer
 
-from rcc import slurm
-from rcc.config import SlurmSpec
-from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
+from rcc import ledger, slurm
+from rcc.config import Profile, SlurmSpec, resolve_profile_name
+from rcc.context import (
+    HostOpt,
+    ProfileOpt,
+    RemoteDirOpt,
+    merge_cli_overrides,
+    resolve_profile_cli,
+)
 from rcc.errors import RemoteError
 
 
@@ -99,12 +106,32 @@ def submit(
         "requeue": True if requeue else False if no_requeue else spec.requeue,
         "signal": signal if signal is not None else spec.signal,
     }
+    entry = _ledger_entry(
+        resolved,
+        script,
+        extra_env or [],
+        submit_kw,
+        retry_on_preempt=retry_on_preempt,
+        profile=profile,
+        host=host,
+        remote_dir=remote_dir,
+    )
     if retry_on_preempt:
         code = slurm.submit_with_retry(
-            resolved, script, env, retry_preempted=retry_on_preempt, backoff=backoff, **submit_kw
+            resolved,
+            script,
+            env,
+            retry_preempted=retry_on_preempt,
+            backoff=backoff,
+            # Every attempt is its own job with its own JOBID: one line each.
+            on_submit=lambda job_id: ledger.record(Path.cwd(), {**entry, "id": job_id}),
+            **submit_kw,
         )
     else:
-        code = slurm.submit(resolved, script, env, wait=wait, **submit_kw)
+        submitted = slurm.submit_result(resolved, script, env, wait=wait, **submit_kw)
+        code = submitted.exit_code
+        if code == 0 or wait:  # a --wait job ran even when it exited non-zero
+            ledger.record(Path.cwd(), {**entry, "id": submitted.job_id})
     # 125 from the retry loop means the retries ran out. Without --retry-on-preempt
     # a 125 is just the job's own exit code (sbatch --wait propagates it) and
     # must not be misreported as a preemption.
@@ -117,6 +144,40 @@ def submit(
         )
     if code != 0:
         raise RemoteError("sbatch exited non-zero", exit_code=code)
+
+
+def _ledger_entry(
+    resolved: Profile,
+    script: str,
+    extra_env: list[str],
+    submit_kw: dict,
+    *,
+    retry_on_preempt: int,
+    profile: str | None,
+    host: str | None,
+    remote_dir: str | None,
+) -> dict:
+    """The launch as the ledger records it, before sbatch assigns a JOBID.
+
+    Only ``--extra-env`` is recorded (profile ``[env]`` lives in config.toml),
+    plus the sbatch choices that explain a job's fate later: partition, qos,
+    requeue, signal, dependency.
+    """
+    return {
+        "kind": "slurm",
+        "profile": resolve_profile_name(
+            Path.cwd(),
+            profile_name=merge_cli_overrides(
+                profile=profile, host=host, remote_dir=remote_dir
+            ).profile,
+        ),
+        "host": resolved.host,
+        "remote_dir": resolved.remote_dir,
+        "command": [script],
+        "env": dict(_split_env(item) for item in extra_env),
+        **submit_kw,
+        "retry_on_preempt": retry_on_preempt or None,
+    }
 
 
 def _layer_env(profile_env: dict[str, str], extra_env: list[str]) -> list[tuple[str, str]]:

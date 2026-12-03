@@ -8,7 +8,7 @@ from __future__ import annotations
 import sys
 import time
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from rcc import ssh
@@ -240,6 +240,7 @@ def submit_with_retry(
     qos: str | None = None,
     requeue: bool | None = None,
     signal: str | None = None,
+    on_submit: Callable[[str], None] | None = None,
 ) -> int:
     """Submit, wait, and resubmit while the job is preempted *without* a requeue.
 
@@ -248,6 +249,8 @@ def submit_with_retry(
     notes go to stderr. Returns the final :func:`wait_outcome` exit code: 0 once
     a job COMPLETED, :data:`PREEMPTED_EXIT_CODE` when the retries were exhausted,
     or the job's exit code on a real failure (which stops the loop at once).
+    ``on_submit(job_id)`` runs for every JOBID sbatch hands out, so a caller can
+    record each attempt as its own launch.
 
     This is the fallback for clusters whose partitions use ``PreemptMode=cancel``
     or cap requeues: prefer Slurm's own ``--requeue`` where it is allowed, since
@@ -268,6 +271,8 @@ def submit_with_retry(
         )
         if submitted.exit_code != 0 or submitted.job_id is None:
             return submitted.exit_code
+        if on_submit is not None:
+            on_submit(submitted.job_id)
         result = wait_outcome(profile, submitted.job_id, poll=poll)
         outcome = result.outcome
         if result.exit_code != PREEMPTED_EXIT_CODE or retries_done >= retry_preempted:

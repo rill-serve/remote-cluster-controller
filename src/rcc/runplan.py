@@ -69,6 +69,9 @@ class RunPlan:
     docker: DockerSpec | None
     session: str | None  # detached runs only: the sanitized tmux session name
     options: RunOptions  # kept for reporting (result JSON's "command")
+    # The image the run goes through, if any. Kept on the GPU path too, where
+    # ``docker`` is None because the supervisor owns the container.
+    image: str | None = None
 
 
 def plan_run(profile: Profile, options: RunOptions) -> RunPlan:
@@ -105,6 +108,7 @@ def plan_run(profile: Profile, options: RunOptions) -> RunPlan:
         shm_size=options.docker_shm_size,
         network=options.docker_network,
     )
+    image = docker_target.image if docker_target and docker_target.image else None
 
     session = None
     if options.detach:
@@ -146,6 +150,7 @@ def plan_run(profile: Profile, options: RunOptions) -> RunPlan:
         cwd=options.cwd,
         tty=options.tty,
         docker=docker_target,
+        image=image,
         session=session,
         options=options,
     )

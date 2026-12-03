@@ -28,6 +28,8 @@ rcc run --env EPOCHS=10 -- python train.py
 rcc run --docker -- python train.py   # run through the profile's remote Docker target
 rcc shell
 rcc pull jobs/results/                 # fetch just that subtree (bypasses rccignore)
+rcc ps                                  # what each configured cluster is running, one view
+rcc ledger                              # what this project launched where, so far
 rcc status
 rcc close
 ```
@@ -236,6 +238,18 @@ rcc job partitions           # which partitions are preemptible
 All verbs, the `--json` records, `--retry-on-preempt`, and the
 preemptible-partition workflow (checkpoint contract, `[slurm]` defaults):
 [`docs/slurm.md`](docs/slurm.md).
+
+## What's running where: ps (`rcc ps`)
+
+```bash
+rcc ps                      # every profile this project configures: tmux runs + queue/Slurm jobs
+rcc ps --profile beverin    # one host; -l adds finished jobs, --json for wrappers
+rcc ledger                  # what this project launched where (the local .rcc/ledger.jsonl)
+```
+
+Hosts are probed in parallel and an unreachable one is reported in place. The
+per-profile view, the ledger's fields and the retry-on-preempt record:
+[`docs/ps.md`](docs/ps.md).
 
 ## Exit codes
 

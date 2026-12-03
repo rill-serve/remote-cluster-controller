@@ -4,10 +4,25 @@ from pathlib import Path
 
 import typer
 
-from rcc import bg, gpu, ssh
-from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
+from rcc import bg, gpu, ledger, ssh
+from rcc.config import resolve_profile_name
+from rcc.context import (
+    HostOpt,
+    ProfileOpt,
+    RemoteDirOpt,
+    merge_cli_overrides,
+    resolve_profile_cli,
+)
 from rcc.errors import RemoteError
-from rcc.runplan import DETACH, TEE, RunOptions, RunPlan, plan_run, write_result_json
+from rcc.runplan import (
+    DETACH,
+    TEE,
+    RunOptions,
+    RunPlan,
+    plan_run,
+    split_env,
+    write_result_json,
+)
 
 
 def run(
@@ -178,11 +193,50 @@ def run(
             idle_memory_mib=idle_memory_mib,
         ),
     )
-    execute(plan)
+    session = execute(plan)
+    if session is not None:
+        _record_detached(
+            plan,
+            session,
+            profile_name=resolve_profile_name(
+                Path.cwd(),
+                profile_name=merge_cli_overrides(
+                    profile=profile, host=host, remote_dir=remote_dir
+                ).profile,
+            ),
+        )
 
 
-def execute(plan: RunPlan) -> None:
-    """Run a validated plan: tmux session, tee'd capture, or plain streaming."""
+def _record_detached(plan: RunPlan, session: str, *, profile_name: str) -> None:
+    """One ledger line per launch: what went out, to which profile and host.
+
+    Only the ``--env`` flags are recorded (not ``--env-file``'s contents, which
+    may hold tokens); the file's path is. The command is the user's, as typed.
+    """
+    profile, options = plan.profile, plan.options
+    ledger.record(
+        Path.cwd(),
+        {
+            "kind": "detach",
+            "profile": profile_name,
+            "host": profile.host,
+            "remote_dir": profile.remote_dir,
+            "name": session,
+            "command": options.shell if options.shell is not None else options.argv,
+            "cwd": bg.resolve_cwd(profile.remote_dir, options.cwd),
+            "gpus": options.gpus,
+            "docker": plan.image,
+            "env": dict(split_env(item) for item in options.env),
+            "env_file": str(options.env_file) if options.env_file is not None else None,
+        },
+    )
+
+
+def execute(plan: RunPlan) -> str | None:
+    """Run a validated plan: tmux session, tee'd capture, or plain streaming.
+
+    Returns the tmux session name for a detached run, else None.
+    """
     profile = plan.profile
     if plan.mode == DETACH:
         final = bg.start(
@@ -197,7 +251,7 @@ def execute(plan: RunPlan) -> None:
             f"Launched detached run {final!r} on {profile.host}. "
             f"Logs: {bg.log_path(profile, final)}. Try: rcc bg logs {final} -f"
         )
-        return
+        return final
     if plan.mode == TEE:
         completed = ssh.run_remote_tee(
             profile,

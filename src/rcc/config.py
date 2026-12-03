@@ -442,6 +442,32 @@ def load_layered_config(start: Path) -> Config:
     return dataclasses.replace(merged, profiles=merged.profiles | overrides)
 
 
+def project_profile_names(start: Path) -> set[str] | None:
+    """Profile names the project's own ``.rcc/config.toml`` defines, or None.
+
+    ``rcc ps`` scopes "this project's clusters" with this: a user-level profile
+    the project never mentions is not one of its hosts. None means the project
+    defines none (no ``.rcc/``, or no ``profiles`` table), so the whole layered
+    set stands in — a bare user config is then the only thing to show.
+    """
+    rcc_dir = find_rcc_dir(start)
+    if rcc_dir is None:
+        return None
+    profiles = _read_config(rcc_dir / "config.toml", optional=True).get("profiles")
+    return set(profiles) if isinstance(profiles, dict) and profiles else None
+
+
+def resolve_profile_name(start: Path, *, profile_name: str | None = None) -> str:
+    """The profile ``--profile``/``default`` selects, by name (for the ledger)."""
+    cfg = load_layered_config(start)
+    name = profile_name or cfg.default
+    if name is None:
+        raise ConfigError("no default profile configured; select a profile with --profile")
+    if name not in cfg.profiles:
+        raise ConfigError(f"profile '{name}' not defined in the user or project config")
+    return name
+
+
 def resolve_profile(
     start: Path,
     *,
