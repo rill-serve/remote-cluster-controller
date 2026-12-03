@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import shutil
 from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from rcc._paramiko_fallback import build_matcher, plan_pull_transfers, plan_push_transfers
 from rcc._rsync import (
@@ -45,64 +46,20 @@ def push(
     keep_remote: list[str] | None = None,
     filter_files: list[Path] | None = None,
 ) -> None:
-    extra_excludes = extra_excludes or []
-    includes = includes or []
-    keep_remote = list((keep_remote or []) + list(profile.keep_remote))
-    normalized = _normalize_paths(paths or [], base=project_dir)
-
-    if normalized:
-        # Scoped transfers require rsync (the paramiko fallback syncs the whole
-        # project only). They intentionally bypass rccignore so a path that the
-        # project ignores (e.g. results in jobs/) can still be fetched/pushed.
-        if not _primary_available():
-            raise MissingDependencyError(
-                "scoped push requires rsync on PATH; the paramiko fallback "
-                "syncs the whole project only"
-            )
-        for rel in normalized:
-            _push_path(
-                project_dir=project_dir,
-                profile=profile,
-                rel=rel,
-                dry_run=dry_run,
-                extra_excludes=extra_excludes,
-                includes=includes,
-                keep_remote=keep_remote,
-                filter_files=filter_files,
-            )
-        return
-
-    if _primary_available():
-        ensure_remote_dir(profile)
-        exclude_from = None if no_ignore else _rccignore_path(project_dir)
-        argv = build_rsync_argv(
-            source=project_dir,
-            destination=f"{profile.host}:{profile.remote_dir}",
-            e_string=build_rsync_e_string(profile),
-            exclude_from=exclude_from,
-            extra_excludes=extra_excludes,
-            includes=includes,
-            dry_run=dry_run,
-            delete=delete,
-            mirror=mirror,
-            keep_remote=keep_remote,
-            filter_files=filter_files,
-        )
-        _invoke(argv, dry_run=dry_run, label=f"{profile.remote_dir}/", direction="upload")
-        return
-
-    _require_rsync_for_filters(filter_files)
-    log.warning("rsync/ssh not on PATH; using paramiko fallback")
-    _paramiko_push(
-        project_dir,
-        profile,
+    """Sync the project (or the given sub-paths) to ``profile.remote_dir``."""
+    _sync(
+        "push",
+        project_dir=project_dir,
+        profile=profile,
         dry_run=dry_run,
         delete=delete,
         mirror=mirror,
         extra_excludes=extra_excludes,
         includes=includes,
         no_ignore=no_ignore,
+        paths=paths,
         keep_remote=keep_remote,
+        filter_files=filter_files,
     )
 
 
@@ -121,35 +78,90 @@ def pull(
     keep_remote: list[str] | None = None,
     filter_files: list[Path] | None = None,
 ) -> None:
+    """Sync ``profile.remote_dir`` (or the given sub-paths) into the project."""
+    _sync(
+        "pull",
+        project_dir=project_dir,
+        profile=profile,
+        dry_run=dry_run,
+        delete=delete,
+        mirror=mirror,
+        extra_excludes=extra_excludes,
+        includes=includes,
+        no_ignore=no_ignore,
+        paths=paths,
+        local_dest=local_dest,
+        keep_remote=keep_remote,
+        filter_files=filter_files,
+    )
+
+
+def _sync(
+    direction: Literal["push", "pull"],
+    *,
+    project_dir: Path,
+    profile: Profile,
+    dry_run: bool,
+    delete: bool,
+    mirror: bool,
+    extra_excludes: list[str] | None,
+    includes: list[str] | None,
+    no_ignore: bool,
+    paths: list[str] | None,
+    keep_remote: list[str] | None,
+    filter_files: list[Path] | None,
+    local_dest: Path | None = None,
+) -> None:
+    """The one transfer procedure; ``push`` and ``pull`` differ only in direction.
+
+    Three tiers, tried in order: scoped transfers (explicit ``paths``, which
+    bypass rccignore and need rsync), the whole-project rsync, or the paramiko
+    fallback when rsync/ssh are missing. ``keep_remote`` is the profile's list
+    plus the caller's, and protects job-owned paths from --delete/--mirror in
+    every tier.
+    """
+    push = direction == "push"
     extra_excludes = extra_excludes or []
     includes = includes or []
     keep_remote = list((keep_remote or []) + list(profile.keep_remote))
-    normalized = _normalize_paths(paths or [], base=project_dir, check_local=False)
+    normalized = _normalize_paths(paths or [], base=project_dir, check_local=push)
+    common = dict(
+        profile=profile,
+        dry_run=dry_run,
+        extra_excludes=extra_excludes,
+        includes=includes,
+        keep_remote=keep_remote,
+        filter_files=filter_files,
+    )
 
     if normalized:
+        # Scoped transfers require rsync (the paramiko fallback syncs the whole
+        # project only). They intentionally bypass rccignore so a path that the
+        # project ignores (e.g. results in jobs/) can still be fetched/pushed.
         if not _primary_available():
             raise MissingDependencyError(
-                "scoped pull requires rsync on PATH; the paramiko fallback "
+                f"scoped {direction} requires rsync on PATH; the paramiko fallback "
                 "syncs the whole project only"
             )
         dest_root = local_dest or project_dir
         for rel in normalized:
-            _pull_path(
-                profile=profile,
-                rel=rel,
-                dest_root=dest_root,
-                dry_run=dry_run,
-                extra_excludes=extra_excludes,
-                includes=includes,
-                keep_remote=keep_remote,
-                filter_files=filter_files,
-            )
+            if push:
+                _push_path(project_dir=project_dir, rel=rel, **common)
+            else:
+                _pull_path(rel=rel, dest_root=dest_root, **common)
         return
 
     if _primary_available():
+        if push:
+            ensure_remote_dir(profile)
+            source: Path | str = project_dir
+            destination = f"{profile.host}:{profile.remote_dir}"
+        else:
+            source = f"{profile.host}:{profile.remote_dir}"
+            destination = project_dir
         argv = build_rsync_argv(
-            source=f"{profile.host}:{profile.remote_dir}",
-            destination=project_dir,
+            source=source,
+            destination=destination,
             e_string=build_rsync_e_string(profile),
             exclude_from=None if no_ignore else _rccignore_path(project_dir),
             extra_excludes=extra_excludes,
@@ -160,12 +172,18 @@ def pull(
             keep_remote=keep_remote,
             filter_files=filter_files,
         )
-        _invoke(argv, dry_run=dry_run, label=f"{profile.remote_dir}/", direction="download")
+        _invoke(
+            argv,
+            dry_run=dry_run,
+            label=f"{profile.remote_dir}/",
+            direction="upload" if push else "download",
+        )
         return
 
     _require_rsync_for_filters(filter_files)
     log.warning("rsync/ssh not on PATH; using paramiko fallback")
-    _paramiko_pull(
+    fallback = _paramiko_push if push else _paramiko_pull
+    fallback(
         project_dir,
         profile,
         dry_run=dry_run,
