@@ -191,11 +191,20 @@ def test_run_docker_rejects_image_and_container(rcc_project: Path, monkeypatch):
     assert "mutually exclusive" in result.output
 
 
-def test_run_docker_rejects_detach(rcc_project: Path, monkeypatch):
+def test_run_docker_detach_wraps_docker_run_in_tmux(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    result = runner.invoke(app, ["run", "--docker-image", "img", "--detach", "--", "true"])
-    assert result.exit_code != 0
-    assert "detach" in result.output
+    with patch("rcc.commands.run.bg.start", return_value="sweep-1") as start:
+        result = runner.invoke(
+            app,
+            ["run", "--docker-image", "img", "--detach", "--name", "sweep", "--", "echo", "a b"],
+        )
+    assert result.exit_code == 0, result.output
+    assert "Launched detached run 'sweep-1'" in result.output
+    assert start.call_args.args[2] == []
+    script = start.call_args.kwargs["script"]
+    assert script.startswith("docker run --rm ")
+    assert "--workdir /workspace " in script
+    assert script.endswith(" img echo 'a b'")
 
 
 # ------------------------------- config ------------------------------------- #
@@ -362,7 +371,10 @@ def test_tunnel_builds_forward_argv_from_profile(tmp_path: Path, monkeypatch):
         captured["argv"] = argv
         raise KeyboardInterrupt
 
-    with patch("rcc.commands.tunnel.subprocess.run", side_effect=fake_run):
+    with (
+        patch("rcc.ssh._user_mux_options", return_value=None),
+        patch("rcc.commands.tunnel.subprocess.run", side_effect=fake_run),
+    ):
         result = runner.invoke(app, ["tunnel"])
     assert result.exit_code == 0, result.output
     assert "9000:head:8000" in captured["argv"]
@@ -382,7 +394,10 @@ def test_tunnel_explicit_flags_override_profile(tmp_path: Path, monkeypatch):
         captured["argv"] = argv
         raise KeyboardInterrupt
 
-    with patch("rcc.commands.tunnel.subprocess.run", side_effect=fake_run):
+    with (
+        patch("rcc.ssh._user_mux_options", return_value=None),
+        patch("rcc.commands.tunnel.subprocess.run", side_effect=fake_run),
+    ):
         result = runner.invoke(app, ["tunnel", "--remote-port", "80", "--local-port", "8080"])
     assert result.exit_code == 0, result.output
     assert "8080:localhost:80" in captured["argv"]

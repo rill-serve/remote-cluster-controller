@@ -12,6 +12,7 @@ from rcc.config import (
     load_config,
     profile_to_dict,
     resolve_profile,
+    validate_gpu_lock,
 )
 from rcc.errors import ConfigError
 
@@ -89,6 +90,75 @@ def test_resolve_profile_cli_overrides(rcc_project: Path):
     profile = resolve_profile(rcc_project, host_override="other", remote_dir_override="/x")
     assert profile.host == "other"
     assert profile.remote_dir == "/x"
+
+
+def test_resolve_profile_layers_project_keys_over_user_config(
+    rcc_project: Path, isolated_user_config: Path
+):
+    isolated_user_config.parent.mkdir(parents=True)
+    isolated_user_config.write_text(
+        'default = "beta"\n'
+        '[profiles.beta]\nhost = "other"\n'
+        '[profiles.alpha]\nhost = "shared"\nproxy_jump = "gateway"\n'
+        'keep_remote = ["keep/"]\n'
+        '[profiles.alpha.env]\nCOMMON = "shared"\nMODE = "default"\n'
+    )
+    (rcc_project / ".rcc" / "config.toml").write_text(
+        'default = "alpha"\n'
+        '[profiles.alpha]\nremote_dir = "/project"\nkeep_remote = []\n'
+        '[profiles.alpha.env]\nMODE = "project"\n'
+    )
+    profile = resolve_profile(rcc_project)
+    assert profile.host == "shared"
+    assert profile.proxy_jump == "gateway"
+    assert profile.remote_dir == "/project"
+    assert profile.keep_remote == []
+    assert profile.env == {"COMMON": "shared", "MODE": "project"}
+    beta = resolve_profile(rcc_project, profile_name="beta", remote_dir_override="/explicit")
+    assert (beta.host, beta.remote_dir) == ("other", "/explicit")
+
+
+def test_resolve_profile_user_remote_dir_wins_over_project(
+    rcc_project: Path, isolated_user_config: Path
+):
+    # The project's remote_dir is the shared default; a user-level one replaces it
+    # because a committed config cannot know every user's scratch directory.
+    isolated_user_config.parent.mkdir(parents=True)
+    isolated_user_config.write_text(
+        '[profiles.alpha]\nhost = "shared"\nremote_dir = "/mine"\n'
+        '[profiles.alpha.env]\nCOMMON = "shared"\n'
+    )
+    (rcc_project / ".rcc" / "config.toml").write_text(
+        'default = "alpha"\n'
+        '[profiles.alpha]\nremote_dir = "/project"\n'
+        '[profiles.alpha.env]\nMODE = "project"\n'
+    )
+    profile = resolve_profile(rcc_project)
+    assert (profile.host, profile.remote_dir) == ("shared", "/mine")
+    assert profile.env == {"COMMON": "shared", "MODE": "project"}
+    explicit = resolve_profile(rcc_project, remote_dir_override="/explicit")
+    assert explicit.remote_dir == "/explicit"
+
+
+def test_validate_gpu_lock_allows_host_wide_path():
+    validate_gpu_lock("/tmp/rcc-gpu{N}.lock")
+    validate_gpu_lock("/tmp/rill-sgs-gpu07.lock")
+    with pytest.raises(ValueError, match="absolute"):
+        validate_gpu_lock("rcc-gpu{N}.lock")
+    with pytest.raises(ValueError, match="filename"):
+        validate_gpu_lock("/tmp/{N}/rcc.lock")
+
+
+def test_resolve_profile_uses_home_config_without_xdg(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    user_config = tmp_path / ".config" / "rcc" / "config.toml"
+    user_config.parent.mkdir(parents=True)
+    user_config.write_text('[profiles.alpha]\nhost = "a"\n')
+    profile = resolve_profile(tmp_path, require_remote_dir=False)
+    assert (profile.host, profile.remote_dir) == ("a", ".")
+    with pytest.raises(ConfigError, match="needs a remote_dir"):
+        resolve_profile(tmp_path)
 
 
 def test_resolve_profile_raises_when_no_rcc_dir(tmp_path: Path):
@@ -379,3 +449,59 @@ def test_load_config_rejects_bad_docker_mount_mode(tmp_path: Path):
     )
     with pytest.raises(ConfigError, match="ro"):
         load_config(rcc / "config.toml")
+
+
+def test_queue_slots_is_parsed(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_slots = 3'))
+    assert resolve_profile(project).queue_slots == 3
+
+
+def test_queue_slots_must_be_a_positive_integer(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_slots = 0'))
+    with pytest.raises(ConfigError, match="queue_slots"):
+        resolve_profile(project)
+
+
+def test_queue_backend_and_sbatch_options_are_parsed(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(
+        path.read_text().replace(
+            'remote_dir = "/r"',
+            'remote_dir = "/r"\nqueue_backend = "slurm"\n'
+            'queue_sbatch_options = ["--partition=gpu", "--time=4:00:00"]',
+        )
+    )
+    profile = resolve_profile(project)
+    assert profile.queue_backend == "slurm"
+    assert profile.queue_sbatch_options == ("--partition=gpu", "--time=4:00:00")
+
+
+def test_queue_backend_defaults_to_auto_detection(tmp_path: Path):
+    assert resolve_profile(_rich_config(tmp_path)).queue_backend is None
+
+
+def test_queue_backend_must_be_a_known_scheduler(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(
+        path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_backend = "ts"')
+    )
+    with pytest.raises(ConfigError, match="queue_backend must be one of auto, ssh, slurm"):
+        resolve_profile(project)
+
+
+def test_queue_sbatch_options_must_be_strings(tmp_path: Path):
+    project = _rich_config(tmp_path)
+    path = project / ".rcc" / "config.toml"
+    path.write_text(
+        path.read_text().replace(
+            'remote_dir = "/r"', 'remote_dir = "/r"\nqueue_sbatch_options = ["--partition=gpu", 3]'
+        )
+    )
+    with pytest.raises(ConfigError, match="queue_sbatch_options must be an array of strings"):
+        resolve_profile(project)

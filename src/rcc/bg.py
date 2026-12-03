@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 from rcc.config import Profile
 from rcc.errors import RemoteError
-from rcc.ssh import run_remote, run_remote_capture
+from rcc.ssh import check_ssh_connection, quote_remote_dir, run_remote, run_remote_capture
 
 SESSION_PREFIX = "rcc-"
 RUN_DIR = ".rcc-runs"  # relative to remote_dir
@@ -96,10 +96,10 @@ def start_script_argv(
 def _start_argv(profile: Profile, name: str, cmd_str: str, *, env, cwd) -> list[str]:
     s = sanitize(name)
     base = f"{profile.remote_dir.rstrip('/')}/{RUN_DIR}"
-    logp = shlex.quote(f"{base}/{s}.log")
-    statp = shlex.quote(f"{base}/{s}.status")
-    logdir = shlex.quote(base)
-    work = shlex.quote(resolve_cwd(profile.remote_dir, cwd))
+    logp = quote_remote_dir(f"{base}/{s}.log")
+    statp = quote_remote_dir(f"{base}/{s}.status")
+    logdir = quote_remote_dir(base)
+    work = quote_remote_dir(resolve_cwd(profile.remote_dir, cwd))
     exports = _export(env)
     # The wrapper: mkdir the run dir, export env, cd, run the command under
     # pipefail inside a subshell whose stdout+stderr are teed to the log file,
@@ -121,12 +121,17 @@ def _argv_to_shell(argv: list[str]) -> str:
 
 
 def list_sessions_script() -> str:
-    """Shell snippet enumerating tmux sessions (name\\tcreated\\tattached).
+    """Shell snippet enumerating tmux sessions (name\tcreated\tattached).
 
     Suppressed stderr + ``|| true`` so a host with no sessions (or no server)
-    yields empty output instead of an error.
+    yields empty output instead of an error. The separator MUST be a real tab:
+    tmux does not process backslash escapes in ``-F`` formats, and
+    ``parse_sessions`` splits on ``\t`` — a literal ``\\t`` leaks into the
+    name field and garbles the columns.
     """
-    fmt = "#{session_name}\\t#{session_created_string}\\t#{session_attached}"
+    # tmux does not process backslash escapes in -F formats; the separator
+    # must be a REAL tab or parse_sessions garbles the columns.
+    fmt = "#{session_name}\t#{session_created_string}\t#{session_attached}"
     return f"tmux list-sessions -F {shlex.quote(fmt)} 2>/dev/null || true"
 
 
@@ -172,11 +177,17 @@ def attach_argv(name: str) -> list[str]:
 def ensure_tmux(profile: Profile) -> None:
     """Raise RemoteError (exit 127) if tmux is not on the remote PATH."""
     result = run_remote_capture(profile, ["command", "-v", "tmux"])
-    if result.returncode != 0:
+    check_ssh_connection(profile, result)
+    if result.returncode == 1 and not result.stderr.strip():
         raise RemoteError(
             f"tmux does not appear to be installed on {profile.host} "
             "(needed for detached runs). Install tmux on the remote.",
             exit_code=127,
+        )
+    if result.returncode:
+        raise RemoteError(
+            result.stderr.strip() or f"could not check for tmux on {profile.host}",
+            exit_code=result.returncode,
         )
 
 
@@ -213,6 +224,22 @@ def list_sessions(profile: Profile) -> list[SessionInfo]:
 
 def has_session(profile: Profile, name: str) -> bool:
     return run_remote_capture(profile, has_session_argv(name)).returncode == 0
+
+
+def exists(profile: Profile, name: str) -> bool:
+    """True if the run's tmux session OR its log artifact exists under ``profile``.
+
+    Finished runs keep only ``.rcc-runs/<name>.log`` (the tmux session is gone),
+    so the log check makes ``exists`` work for both live and finished runs —
+    what cross-profile name resolution needs.
+    """
+    s = sanitize(name)
+    artifacts = f"{profile.remote_dir.rstrip('/')}/{RUN_DIR}/{s}.log"
+    script = (
+        f"tmux has-session -t {shlex.quote(session(name))} 2>/dev/null "
+        f"|| test -e {shlex.quote(artifacts)}"
+    )
+    return run_remote_capture(profile, [], script=script).returncode == 0
 
 
 def read_status(profile: Profile, name: str) -> int | None:

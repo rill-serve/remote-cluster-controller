@@ -7,21 +7,25 @@ from pathlib import Path
 import typer
 
 from rcc import slurm
-from rcc.config import Profile, SlurmSpec, find_rcc_dir, resolve_profile
+from rcc.config import Profile, SlurmSpec, resolve_profile
 from rcc.context import merge_cli_overrides
-from rcc.errors import ConfigError, RemoteError
+from rcc.errors import RemoteError
 
 
-def _resolve(profile: str | None, host: str | None, remote_dir: str | None) -> Profile:
-    rcc_dir = find_rcc_dir(Path.cwd())
-    if rcc_dir is None:
-        raise ConfigError("no .rcc/ found (run 'rcc init')")
+def _resolve(
+    profile: str | None,
+    host: str | None,
+    remote_dir: str | None,
+    *,
+    require_remote_dir: bool = False,
+) -> Profile:
     overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
     return resolve_profile(
-        rcc_dir.parent,
+        Path.cwd(),
         profile_name=overrides.profile,
         host_override=overrides.host,
         remote_dir_override=overrides.remote_dir,
+        require_remote_dir=require_remote_dir,
     )
 
 
@@ -103,7 +107,7 @@ def submit(
         raise typer.BadParameter(
             "--retry-on-preempt waits with rcc job wait; it cannot be combined with -W/--wait"
         )
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = _resolve(profile, host, remote_dir, require_remote_dir=True)
     spec = resolved.slurm or SlurmSpec()
     env = _layer_env(resolved.env, extra_env or [])
     submit_kw = {
@@ -146,6 +150,9 @@ def list_jobs(
     json_output: bool = typer.Option(
         False, "--json", help="Emit a JSON array of {JobID, Name, Partition, State, ...}."
     ),
+    start: bool = typer.Option(
+        False, "--start", help="Include Slurm's pending job start estimates."
+    ),
     profile: str | None = typer.Option(None, "--profile"),
     host: str | None = typer.Option(None, "--host"),
     remote_dir: str | None = typer.Option(None, "--remote-dir"),
@@ -153,12 +160,31 @@ def list_jobs(
     """List your Slurm jobs (squeue)."""
     resolved = _resolve(profile, host, remote_dir)
     if json_output:
-        rows = slurm.list_jobs_json(resolved)
+        rows = slurm.list_jobs_json(resolved, start=start)
         typer.echo(json.dumps(rows, indent=2))
         return
-    code = slurm.list_jobs(resolved)
+    code = slurm.list_jobs(resolved, start=start)
     if code != 0:
         raise RemoteError("squeue exited non-zero", exit_code=code)
+
+
+def update(
+    job_id: str = typer.Argument(..., help="Slurm JOBID."),
+    dependency: str = typer.Option(
+        ...,
+        "--dependency",
+        metavar="TYPE:JOBID",
+        help="Replace the job dependency. Pass an empty string to clear it.",
+    ),
+    profile: str | None = typer.Option(None, "--profile"),
+    host: str | None = typer.Option(None, "--host"),
+    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+) -> None:
+    """Update an existing job's dependency (scontrol update)."""
+    resolved = _resolve(profile, host, remote_dir)
+    code = slurm.update(resolved, job_id, dependency)
+    if code != 0:
+        raise RemoteError("scontrol update exited non-zero", exit_code=code)
 
 
 def status(

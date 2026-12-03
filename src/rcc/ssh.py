@@ -17,15 +17,8 @@ Mode = Literal["run", "mux_check", "mux_exit"]
 log = logging.getLogger(__name__)
 
 
-def _shared_mux_options(profile: Profile) -> list[str]:
-    opts: list[str] = [
-        "-o",
-        f"ControlPersist={profile.ssh_control_persist}",
-        "-o",
-        f"ControlPath={profile.ssh_control_dir}/%C",
-        "-o",
-        "ControlMaster=auto",
-    ]
+def _connection_options(profile: Profile) -> list[str]:
+    opts: list[str] = []
     # Bastion hops: encapsulated per-profile instead of a hand-maintained
     # SSH-config dance (issue #2 P3).
     if profile.proxy_jump:
@@ -36,8 +29,55 @@ def _shared_mux_options(profile: Profile) -> list[str]:
     return opts
 
 
+def _managed_mux_options(profile: Profile) -> list[str]:
+    return [
+        "-o",
+        f"ControlPersist={profile.ssh_control_persist}",
+        "-o",
+        f"ControlPath={profile.ssh_control_dir}/%C",
+        "-o",
+        "ControlMaster=auto",
+    ]
+
+
+def _user_mux_options(profile: Profile, connection: list[str]) -> list[str] | None:
+    # Let OpenSSH expand ControlPath tokens and evaluate Host/Match using the
+    # same host alias and connection overrides as the actual command.
+    options = ["-o", "ControlMaster=no", "-o", "ControlPersist=no", *connection]
+    try:
+        config = subprocess.run(
+            ["ssh", "-G", *options, profile.host],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if config.returncode != 0:
+            return None
+        for line in (config.stdout or "").splitlines():
+            key, _, value = line.partition(" ")
+            if key == "controlpath" and value and value != "none" and Path(value).is_socket():
+                check = subprocess.run(
+                    ["ssh", *options, "-O", "check", profile.host],
+                    capture_output=True,
+                    timeout=5,
+                )
+                return options if check.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def _shared_mux_options(profile: Profile, *, reuse_user: bool = True) -> list[str]:
+    connection = _connection_options(profile)
+    if reuse_user:
+        user_options = _user_mux_options(profile, connection)
+        if user_options is not None:
+            return user_options
+    return [*_managed_mux_options(profile), *connection]
+
+
 def build_ssh_args(profile: Profile, *, mode: Mode, tty: bool = False) -> list[str]:
-    argv: list[str] = ["ssh", *_shared_mux_options(profile)]
+    argv: list[str] = ["ssh", *_shared_mux_options(profile, reuse_user=mode == "run")]
     if mode == "run":
         if tty:
             argv.append("-t")
@@ -82,10 +122,24 @@ def _export_prefix(env: dict[str, str] | None) -> str:
     return "".join(f"export {k}={shlex.quote(v)}; " for k, v in env.items())
 
 
+def quote_remote_dir(path: str) -> str:
+    """Quote a remote path for the remote shell, expanding a leading ``~``.
+
+    ``shlex.quote("~/scratch")`` would send the tilde literally (the remote
+    shell only expands it unquoted), and Python has no idea what the remote
+    ``$HOME`` is — so let the remote shell expand it.
+    """
+    if path == "~":
+        return '"$HOME"'
+    if path.startswith("~/"):
+        return '"$HOME"' + shlex.quote(path[1:])
+    return shlex.quote(path)
+
+
 def build_remote_command(
     work_dir: str, argv: list[str], *, env: dict[str, str] | None = None
 ) -> str:
-    quoted_dir = shlex.quote(work_dir)
+    quoted_dir = quote_remote_dir(work_dir)
     message = shlex.quote(f"error: remote directory does not exist: {work_dir}")
     command = " ".join(shlex.quote(arg) for arg in argv) if argv else "exec bash -l"
     return (
@@ -106,7 +160,7 @@ def build_remote_shell_command(
     expansion, redirects, and nested quotes survive the trip to the remote
     shell. This backs ``rcc run -s`` and the Slurm wrappers in :mod:`rcc.slurm`.
     """
-    quoted_dir = shlex.quote(work_dir)
+    quoted_dir = quote_remote_dir(work_dir)
     message = shlex.quote(f"error: remote directory does not exist: {work_dir}")
     return (
         "set -euo pipefail; "
@@ -129,7 +183,7 @@ def build_remote_docker_command(
 ) -> str:
     """Build a remote shell command that executes the user command through Docker."""
     work_dir = cwd or remote_dir
-    quoted_dir = shlex.quote(work_dir)
+    quoted_dir = quote_remote_dir(work_dir)
     message = shlex.quote(f"error: remote directory does not exist: {work_dir}")
     command = build_docker_invocation(remote_dir, work_dir, docker, argv, script=script, tty=tty)
     return (
@@ -139,6 +193,28 @@ def build_remote_docker_command(
         f"cd -- {quoted_dir}; "
         f"{command}"
     )
+
+
+def build_docker_argv(
+    remote_dir: str,
+    work_dir: str,
+    docker: DockerSpec,
+    argv: list[str],
+    *,
+    script: str | None = None,
+    tty: bool = False,
+) -> list[str]:
+    """Build the Docker invocation as an argv list (no shell quoting).
+
+    ``rcc queue`` stores jobs as argv, not shell strings, so it needs the same
+    invocation :func:`build_docker_invocation` renders, minus the quoting.
+    """
+    command = _docker_user_command(argv, script)
+    if docker.image:
+        return _docker_run_argv(remote_dir, work_dir, docker, command, tty=tty)
+    if docker.container:
+        return _docker_exec_argv(docker, command, tty=tty)
+    raise ConfigError("docker target requires image or container")
 
 
 def build_docker_invocation(
@@ -151,12 +227,7 @@ def build_docker_invocation(
     tty: bool = False,
 ) -> str:
     """Build the Docker argv as a shell-safe string for execution on the remote host."""
-    command = _docker_user_command(argv, script)
-    if docker.image:
-        return _shell_join(_docker_run_argv(remote_dir, work_dir, docker, command, tty=tty))
-    if docker.container:
-        return _shell_join(_docker_exec_argv(docker, command, tty=tty))
-    raise ConfigError("docker target requires image or container")
+    return _shell_join(build_docker_argv(remote_dir, work_dir, docker, argv, script=script, tty=tty))
 
 
 def _docker_user_command(argv: list[str], script: str | None) -> list[str]:
@@ -439,9 +510,11 @@ def ensure_remote_path(profile: Profile, remote_path: str) -> None:
     _paramiko_ensure_remote_dir(profile, path=remote_path)
 
 
-def mux_check(profile: Profile) -> bool:
+def mux_check(profile: Profile, *, include_user: bool = False) -> bool:
     if not _primary_available():
         return False
+    if include_user and _user_mux_options(profile, _connection_options(profile)) is not None:
+        return True
     _ensure_control_dir(profile)
     result = subprocess.run(
         build_ssh_args(profile, mode="mux_check"),
@@ -449,6 +522,15 @@ def mux_check(profile: Profile) -> bool:
         stderr=subprocess.DEVNULL,
     )
     return result.returncode == 0
+
+
+def check_ssh_connection(profile: Profile, result: subprocess.CompletedProcess[str]) -> None:
+    stderr = (result.stderr or "").strip()
+    if result.returncode == 255 or (result.returncode != 0 and "Permission denied (" in stderr):
+        message = f"SSH authentication or connection failed for {profile.host}"
+        if stderr:
+            message = f"{message}: {stderr}"
+        raise RemoteError(message, exit_code=result.returncode)
 
 
 def mux_exit(profile: Profile) -> None:

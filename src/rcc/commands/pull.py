@@ -40,6 +40,14 @@ def pull(
     exclude: list[str] | None = typer.Option(None, "--exclude"),
     include: list[str] | None = typer.Option(None, "--include"),
     keep_remote: list[str] | None = typer.Option(None, "--keep-remote"),
+    filter_file: list[Path] | None = typer.Option(
+        None,
+        "--filter-file",
+        exists=True,
+        readable=True,
+        help="rsync filter-rule file in merge syntax ('+ pat' include, '- pat' exclude, "
+        "'P pat' protect), applied before rccignore (repeatable).",
+    ),
     profile: str | None = typer.Option(None, "--profile"),
     host: str | None = typer.Option(None, "--host"),
     remote_dir: str | None = typer.Option(None, "--remote-dir"),
@@ -75,4 +83,5 @@ def pull(
         paths=paths,
         local_dest=local_dest,
         keep_remote=keep_remote or [],
+        filter_files=[path.resolve() for path in filter_file or []],
     )
