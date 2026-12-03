@@ -219,6 +219,40 @@ def test_config_get_single_field(rcc_project: Path, monkeypatch):
     assert result.stdout.strip() == "alpha.example.com"
 
 
+def test_config_get_slurm_field(tmp_path: Path, monkeypatch):
+    project = tmp_path / "p"
+    rcc = project / ".rcc"
+    rcc.mkdir(parents=True)
+    (rcc / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n'
+        '[profiles.a.slurm]\npartition="preempt"\nrequeue=true\n'
+    )
+    monkeypatch.chdir(project)
+    result = runner.invoke(app, ["config", "--get", "slurm.partition"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == "preempt"
+    result = runner.invoke(app, ["config", "--get", "slurm.requeue"])
+    assert result.stdout.strip() == "true"
+
+
+def test_config_prints_slurm_details(tmp_path: Path, monkeypatch):
+    project = tmp_path / "p"
+    rcc = project / ".rcc"
+    rcc.mkdir(parents=True)
+    (rcc / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n'
+        '[profiles.a.slurm]\npartition="preempt"\nrequeue=true\n'
+    )
+    (rcc / "rccignore").write_text("")
+    monkeypatch.chdir(project)
+    result = runner.invoke(app, ["config"])
+    assert result.exit_code == 0, result.output
+    assert "slurm = {" in result.output
+    assert "partition='preempt'" in result.output
+    assert "requeue=True" in result.output
+    assert "qos=" not in result.output  # unset fields are omitted
+
+
 def test_config_prints_docker_details(tmp_path: Path, monkeypatch):
     project = tmp_path / "p"
     rcc = project / ".rcc"

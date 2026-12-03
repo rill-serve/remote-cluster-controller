@@ -19,7 +19,7 @@ remote_dir = "/path/on/remote" # change me
 # proxy_jump = "bastion.example.com"
 # identity_file = "~/.ssh/id_ed25519"
 
-# Per-profile env defaults honored by `rcc run` (issue #2 P1):
+# Per-profile env defaults honored by `rcc run` and `rcc job submit` (issue #2 P1):
 # [profiles.default.env]
 # TRITON_CACHE_DIR = "/scratch/cache"
 
@@ -47,6 +47,14 @@ remote_dir = "/path/on/remote" # change me
 #
 # [profiles.default.docker.env]
 # HF_HOME = "/workspace/.cache/huggingface"
+
+# Default sbatch options for `rcc job submit` (CLI flags override per field).
+# requeue is only safe for scripts that resume from a checkpoint:
+# [profiles.default.slurm]
+# partition = "preempt"     # e.g. a preemptible partition
+# qos = "preempt"
+# requeue = true
+# signal = "B:USR1@120"
 """
 
 _DEFAULT_IGNORE = """\

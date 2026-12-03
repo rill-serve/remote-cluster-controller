@@ -6,7 +6,7 @@ from pathlib import Path
 import typer
 
 from rcc import slurm
-from rcc.config import Profile, find_rcc_dir, resolve_profile
+from rcc.config import Profile, SlurmSpec, find_rcc_dir, resolve_profile
 from rcc.context import merge_cli_overrides
 from rcc.errors import ConfigError, RemoteError
 
@@ -76,27 +76,35 @@ def submit(
 ) -> None:
     """Submit a Slurm batch script (sbatch) and print the allocated JOBID.
 
-    sbatch command-line options override the script's ``#SBATCH`` directives, so
-    ``--partition``/``--qos``/``--requeue``/``--signal`` retarget a script (e.g.
-    at a preemptible partition, with a checkpoint signal) without editing it.
+    Defaults come from the profile's ``[slurm]`` table (``partition``, ``qos",
+    ``requeue``, ``signal``) and ``[env]``; the flags above override them one
+    field at a time, and ``--extra-env`` overrides ``[env]`` per key.
+
     """
     if requeue and no_requeue:
         raise typer.BadParameter("--requeue and --no-requeue are mutually exclusive")
     resolved = _resolve(profile, host, remote_dir)
-    env = [_split_env(item) for item in (extra_env or [])]
-    code = slurm.submit(
-        resolved,
-        script,
-        env,
-        wait=wait,
-        dependency=dependency,
-        partition=partition,
-        qos=qos,
-        requeue=True if requeue else False if no_requeue else None,
-        signal=signal,
-    )
+    spec = resolved.slurm or SlurmSpec()
+    env = _layer_env(resolved.env, extra_env or [])
+    submit_kw = {
+        "dependency": dependency,
+        "partition": partition if partition is not None else spec.partition,
+        "qos": qos if qos is not None else spec.qos,
+        "requeue": True if requeue else False if no_requeue else spec.requeue,
+        "signal": signal if signal is not None else spec.signal,
+    }
+    code = slurm.submit(resolved, script, env, wait=wait, **submit_kw)
     if code != 0:
         raise RemoteError("sbatch exited non-zero", exit_code=code)
+
+
+def _layer_env(profile_env: dict[str, str], extra_env: list[str]) -> list[tuple[str, str]]:
+    """Profile ``[env]`` defaults overridden by ``--extra-env`` (CLI wins per key)."""
+    merged = dict(profile_env)
+    for item in extra_env:
+        key, value = _split_env(item)
+        merged[key] = value
+    return list(merged.items())
 
 
 def list_jobs(

@@ -44,6 +44,21 @@ class DockerSpec:
 
 
 @dataclass(frozen=True)
+class SlurmSpec:
+    """Profile defaults for ``rcc job submit`` (sbatch options).
+
+    Every field is optional; ``None`` means "don't pass the flag, let the
+    script's ``#SBATCH`` directive or the cluster default decide". CLI flags
+    on ``job submit`` override these one field at a time.
+    """
+
+    partition: str | None = None
+    qos: str | None = None
+    requeue: bool | None = None  # True -> --requeue, False -> --no-requeue
+    signal: str | None = None  # e.g. "B:USR1@120"
+
+
+@dataclass(frozen=True)
 class Profile:
     host: str
     remote_dir: str
@@ -64,6 +79,8 @@ class Profile:
     tunnel: TunnelSpec | None = None
     # Optional Docker execution target for ``rcc run --docker``.
     docker: DockerSpec | None = None
+    # Optional sbatch defaults for ``rcc job submit`` (partition, requeue, ...).
+    slurm: SlurmSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +139,7 @@ def _parse_profile(path: Path, name: str, body: dict[str, Any]) -> Profile:
     keep_remote = _parse_keep_remote(path, name, body.get("keep_remote"))
     tunnel = _parse_tunnel(path, name, body.get("tunnel"))
     docker = _parse_docker(path, name, body.get("docker"))
+    slurm = _parse_slurm(path, name, body.get("slurm"))
 
     return Profile(
         host=body["host"],
@@ -130,6 +148,7 @@ def _parse_profile(path: Path, name: str, body: dict[str, Any]) -> Profile:
         keep_remote=keep_remote,
         tunnel=tunnel,
         docker=docker,
+        slurm=slurm,
         **optional,
     )
 
@@ -219,6 +238,28 @@ def _parse_docker(path: Path, name: str, raw: Any) -> DockerSpec | None:
         network=_optional_string(path, name, raw, "docker.network"),
         args=list(args),
         rm=rm,
+    )
+
+
+def _parse_slurm(path: Path, name: str, raw: Any) -> SlurmSpec | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: profile '{name}' field 'slurm' must be a table")
+    unknown = sorted(set(raw) - {"partition", "qos", "requeue", "signal"})
+    if unknown:
+        raise ConfigError(
+            f"{path}: profile '{name}' slurm has unknown field(s) {', '.join(unknown)}; "
+            "supported: partition, qos, requeue, signal"
+        )
+    requeue = raw.get("requeue")
+    if requeue is not None and not isinstance(requeue, bool):
+        raise ConfigError(f"{path}: profile '{name}' slurm.requeue must be a boolean")
+    return SlurmSpec(
+        partition=_optional_string(path, name, raw, "slurm.partition"),
+        qos=_optional_string(path, name, raw, "slurm.qos"),
+        requeue=requeue,
+        signal=_optional_string(path, name, raw, "slurm.signal"),
     )
 
 
@@ -322,10 +363,10 @@ def profile_to_dict(profile: Profile) -> dict[str, Any]:
 def get_field(profile: Profile, key: str) -> str:
     """Fetch a single profile field by dotted key for ``config --get``.
 
-    Supports top-level fields (``host``, ``remote_dir``, ``proxy_jump``,
+    Supports top-level fields (``host``, ``remote_dir``, ``proxy_jump",
     ``identity_file``, ``ssh_control_persist``, ``ssh_control_dir``) and the
-    ``env.<NAME>`` / ``tunnel.<field>`` dotted forms so wrappers can read a
-    single value without parsing free text.
+    ``env.<NAME>`` / ``tunnel.<field>`` / ``docker.<field>`` / ``slurm.<field>``
+    dotted forms so wrappers can read a single value without parsing free text.
     """
     if key.startswith("env."):
         env_key = key[len("env.") :]
@@ -333,32 +374,45 @@ def get_field(profile: Profile, key: str) -> str:
             raise ConfigError(f"env has no key {env_key!r}")
         return profile.env[env_key]
     if key.startswith("tunnel."):
-        if profile.tunnel is None:
-            raise ConfigError("profile defines no tunnel")
-        sub = key[len("tunnel.") :]
-        try:
-            value = getattr(profile.tunnel, sub)
-        except AttributeError as exc:
-            raise ConfigError(f"tunnel has no field {sub!r}") from exc
-        return "" if value is None else str(value)
+        return _nested_field("tunnel", profile.tunnel, key[len("tunnel.") :])
     if key.startswith("docker."):
-        if profile.docker is None:
-            raise ConfigError("profile defines no docker")
         sub = key[len("docker.") :]
         if sub.startswith("env."):
+            if profile.docker is None:
+                raise ConfigError("profile defines no docker")
             env_key = sub[len("env.") :]
             if env_key not in profile.docker.env:
                 raise ConfigError(f"docker.env has no key {env_key!r}")
             return profile.docker.env[env_key]
-        try:
-            value = getattr(profile.docker, sub)
-        except AttributeError as exc:
-            raise ConfigError(f"docker has no field {sub!r}") from exc
-        if isinstance(value, (dict, list)):
-            raise ConfigError(f"docker.{sub} is structured; use --json")
-        return "" if value is None else str(value)
+        return _nested_field("docker", profile.docker, sub)
+    if key.startswith("slurm."):
+        return _nested_field("slurm", profile.slurm, key[len("slurm.") :])
     try:
         value = getattr(profile, key)
     except AttributeError as exc:
         raise ConfigError(f"unknown profile field {key!r}") from exc
-    return "" if value is None else str(value)
+    return _render(value)
+
+
+def _nested_field(name: str, spec: Any, sub: str) -> str:
+    """One field of a nested spec (``tunnel``/``docker``/``slurm``) for ``--get``."""
+    if spec is None:
+        raise ConfigError(f"profile defines no {name}")
+    try:
+        value = getattr(spec, sub)
+    except AttributeError as exc:
+        raise ConfigError(f"{name} has no field {sub!r}") from exc
+    if isinstance(value, (dict, list)):
+        raise ConfigError(f"{name}.{sub} is structured; use --json")
+    return _render(value)
+
+
+def _render(value: Any) -> str:
+    """Scalar as unquoted text for ``--get``: unset -> empty, bool -> ``true``/``false``
+    (lower-case so ``[ "$(rcc config --get slurm.requeue)" = true ]"` works in sh),
+    anything else via ``str()``."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)

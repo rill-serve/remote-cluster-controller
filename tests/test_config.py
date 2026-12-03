@@ -5,6 +5,7 @@ import pytest
 from rcc.config import (
     DockerSpec,
     Profile,
+    SlurmSpec,
     TunnelSpec,
     find_rcc_dir,
     get_field,
@@ -109,6 +110,7 @@ def test_profile_exports_expected_defaults():
     assert profile.keep_remote == []
     assert profile.tunnel is None
     assert profile.docker is None
+    assert profile.slurm is None
 
 
 def _rich_config(tmp_path: Path) -> Path:
@@ -146,6 +148,11 @@ def _rich_config(tmp_path: Path) -> Path:
         'mode = "ro"\n'
         "[profiles.alpha.docker.env]\n"
         'HF_HOME = "/workspace/.cache/huggingface"\n'
+        "[profiles.alpha.slurm]\n"
+        'partition = "preempt"\n'
+        'qos = "low"\n'
+        "requeue = true\n"
+        'signal = "B:USR1@120"\n'
     )
     return project
 
@@ -172,6 +179,47 @@ def test_load_config_parses_rich_profile(tmp_path: Path):
     assert p.docker.mounts[0].source == "{remote_dir}"
     assert p.docker.mounts[1].mode == "ro"
     assert p.docker.env == {"HF_HOME": "/workspace/.cache/huggingface"}
+    assert p.slurm == SlurmSpec(partition="preempt", qos="low", requeue=True, signal="B:USR1@120")
+
+
+def test_load_config_slurm_empty_table_is_all_defaults(tmp_path: Path):
+    project = tmp_path / "p"
+    rcc = project / ".rcc"
+    rcc.mkdir(parents=True)
+    (rcc / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n[profiles.a.slurm]\n'
+    )
+    p = load_config(rcc / "config.toml").profiles["a"]
+    assert p.slurm == SlurmSpec()
+
+
+def test_load_config_rejects_bad_slurm_types(tmp_path: Path):
+    project = tmp_path / "p"
+    rcc = project / ".rcc"
+    rcc.mkdir(parents=True)
+    (rcc / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n'
+        '[profiles.a.slurm]\nrequeue="yes"\n'
+    )
+    with pytest.raises(ConfigError, match="slurm.requeue"):
+        load_config(rcc / "config.toml")
+    (rcc / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n[profiles.a.slurm]\npartition=1\n'
+    )
+    with pytest.raises(ConfigError, match="slurm.partition"):
+        load_config(rcc / "config.toml")
+
+
+def test_load_config_rejects_unknown_slurm_field(tmp_path: Path):
+    # A typo like `reque = true` must fail loudly, not silently disable requeue.
+    project = tmp_path / "p"
+    rcc = project / ".rcc"
+    rcc.mkdir(parents=True)
+    (rcc / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n[profiles.a.slurm]\nreque=true\n'
+    )
+    with pytest.raises(ConfigError, match="unknown field.*reque"):
+        load_config(rcc / "config.toml")
 
 
 def test_load_config_tunnel_defaults_remote_host(tmp_path: Path):
@@ -221,6 +269,12 @@ def test_profile_to_dict_is_json_serializable(tmp_path: Path):
     assert round_tripped["env"] == {"TRITON_CACHE_DIR": "/scratch/cache"}
     assert round_tripped["tunnel"]["remote_port"] == 8080
     assert round_tripped["docker"]["mounts"][0]["target"] == "/workspace"
+    assert round_tripped["slurm"] == {
+        "partition": "preempt",
+        "qos": "low",
+        "requeue": True,
+        "signal": "B:USR1@120",
+    }
 
 
 def test_get_field_top_level_and_dotted(tmp_path: Path):
@@ -235,6 +289,38 @@ def test_get_field_top_level_and_dotted(tmp_path: Path):
     assert get_field(p, "docker.image") == "pytorch/pytorch:runtime"
     assert get_field(p, "docker.workdir") == "/workspace"
     assert get_field(p, "docker.env.HF_HOME") == "/workspace/.cache/huggingface"
+    assert get_field(p, "slurm.partition") == "preempt"
+    assert get_field(p, "slurm.requeue") == "true"  # shell-friendly bool
+    assert get_field(p, "slurm.signal") == "B:USR1@120"
+    assert get_field(p, "docker.rm") == "true"  # bools render lower-case for shells
+
+
+def test_get_field_renders_bools_lower_case(tmp_path: Path):
+    project = tmp_path / "p"
+    rcc = project / ".rcc"
+    rcc.mkdir(parents=True)
+    (rcc / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n'
+        '[profiles.a.docker]\nimage="img"\nrm=false\n'
+    )
+    assert get_field(resolve_profile(project), "docker.rm") == "false"
+
+
+def test_get_field_slurm_missing_or_unknown(tmp_path: Path):
+    project = tmp_path / "p"
+    rcc = project / ".rcc"
+    rcc.mkdir(parents=True)
+    (rcc / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n'
+        '[profiles.a.slurm]\npartition="x"\n'
+    )
+    p = resolve_profile(project)
+    assert get_field(p, "slurm.qos") == ""  # unset -> empty, like tunnel.local_port
+    with pytest.raises(ConfigError, match="slurm has no field"):
+        get_field(p, "slurm.nope")
+    (rcc / "config.toml").write_text('default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n')
+    with pytest.raises(ConfigError, match="profile defines no slurm"):
+        get_field(resolve_profile(project), "slurm.partition")
 
 
 def test_get_field_missing_key_errors(tmp_path: Path):

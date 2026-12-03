@@ -20,7 +20,8 @@ def config(
         None,
         "--get",
         metavar="KEY",
-        help="Print a single field (e.g. host, remote_dir, env.NAME, tunnel.remote_port, docker.image).",
+        help="Print a single field (e.g. host, remote_dir, env.NAME, tunnel.remote_port, "
+        "docker.image, slurm.partition).",
     ),
     profile: str | None = typer.Option(None, "--profile"),
     host: str | None = typer.Option(None, "--host"),
@@ -99,3 +100,10 @@ def config(
             for key in sorted(resolved.docker.env):
                 typer.echo(f"    {key} = {resolved.docker.env[key]!r}")
             typer.echo("}")
+    if resolved.slurm is not None:
+        slurm_parts = []
+        for field in ("partition", "qos", "requeue", "signal"):
+            value = getattr(resolved.slurm, field)
+            if value is not None:
+                slurm_parts.append(f"{field}={value!r}")
+        typer.echo(f"slurm = {{ {', '.join(slurm_parts) or 'defaults'} }}")

@@ -175,6 +175,59 @@ def test_cli_job_submit_requeue_conflict(rcc_project: Path, monkeypatch):
     submit_fn.assert_not_called()
 
 
+def _slurm_project(tmp_path: Path) -> Path:
+    """A project whose profile carries [slurm] defaults and an [env] table."""
+    project = tmp_path / "p"
+    rcc = project / ".rcc"
+    rcc.mkdir(parents=True)
+    (rcc / "config.toml").write_text(
+        'default = "a"\n[profiles.a]\nhost="h"\nremote_dir="/r"\n'
+        '[profiles.a.env]\nEPOCHS=10\nTRITON_CACHE_DIR="/scratch/cache"\n'
+        '[profiles.a.slurm]\npartition="preempt"\nqos="low"\nrequeue=true\nsignal="B:USR1@120"\n'
+    )
+    return project
+
+
+def test_cli_job_submit_uses_profile_slurm_and_env_defaults(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(_slurm_project(tmp_path))
+    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+        result = runner.invoke(app, ["job", "submit", "job.sh"])
+        assert result.exit_code == 0, result.output
+    kw = submit_fn.call_args.kwargs
+    assert kw["partition"] == "preempt"
+    assert kw["qos"] == "low"
+    assert kw["requeue"] is True
+    assert kw["signal"] == "B:USR1@120"
+    # profile [env] is honored by job submit (README promise), as sorted K=V pairs
+    assert submit_fn.call_args.args[2] == [("EPOCHS", "10"), ("TRITON_CACHE_DIR", "/scratch/cache")]
+
+
+def test_cli_job_submit_cli_overrides_profile_slurm(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(_slurm_project(tmp_path))
+    argv = [
+        "job",
+        "submit",
+        "job.sh",
+        "--partition",
+        "other",
+        "--no-requeue",
+        "--signal",
+        "B:TERM@30",
+        "--extra-env",
+        "EPOCHS=3",
+    ]
+    with patch("rcc.slurm.submit", return_value=0) as submit_fn:
+        result = runner.invoke(app, argv)
+        assert result.exit_code == 0, result.output
+    kw = submit_fn.call_args.kwargs
+    assert kw["partition"] == "other"  # flag wins
+    assert kw["qos"] == "low"  # untouched -> still the profile default
+    assert kw["requeue"] is False  # --no-requeue overrides profile requeue=true
+    assert kw["signal"] == "B:TERM@30"
+    # --extra-env overrides the profile env per key, keeps the rest
+    assert submit_fn.call_args.args[2] == [("EPOCHS", "3"), ("TRITON_CACHE_DIR", "/scratch/cache")]
+
+
 def test_cli_job_list_calls_slurm(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
     with patch("rcc.slurm.list_jobs", return_value=0) as fn:
