@@ -1,0 +1,83 @@
+# Changelog
+
+Notable changes to `rcc`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+a version appears here when its git tag is cut (see README → Releasing). Design notes for the
+larger pieces live under `docs/superpowers/specs/`.
+
+## [0.4.0] — unreleased
+
+### Added
+
+- **`rcc queue` / `rcc q`** — a task-spooler-style FIFO on the remote host: concurrency slots,
+  dependencies, GPU allocation at dispatch time, host-wide GPU locks, a dispatcher shipped as
+  Python source (the host needs only `python3`). `--backend slurm` turns `add` into
+  `sbatch --wrap` and maps `ps`/`wait`/`stop`/`logs` onto squeue/sacct/scancel/tail.
+  `queue_slots`, `queue_backend`, `queue_sbatch_options` configure it per profile.
+- **User-level profiles** (`~/.config/rcc/config.toml`): a profile can live outside a project and
+  may omit `remote_dir`; verbs that need one refuse instead of falling back to `.`.
+- **Shared GPU hosts**: `rcc run --gpus 0,1` selects and locks host GPUs, `--wait-idle-gpus`
+  waits for them, profile `gpu_lock` / `deny_gpus` set policy, `rcc gpus` lists claims.
+- `rcc run --detach --docker`; `rcc push --filter-file`.
+- **Preemptible partitions**, end to end:
+  - `job submit -p/--partition`, `--qos`, `--requeue`/`--no-requeue`, `--signal`; per-project
+    defaults in `[profiles.X.slurm]` (also honored by the queue's Slurm backend, with
+    `queue_sbatch_options` winning per option).
+  - `job wait` exits `125` for "preempted and not requeued", notes requeued jobs on stderr, and
+    `--json` prints a summary with the same exit code.
+  - `job submit --retry-on-preempt N [--backoff S]` resubmits while the job keeps getting
+    preempted without a requeue (for clusters that do not allow `--requeue`).
+  - `job partitions [NAME] [--json]` lists partitions and whether they are preemptible.
+- `job list --start` (pending start estimates); `job update --dependency`.
+- README: an exit-code table; design notes for the queue/GPU work and for preemptible partitions.
+
+### Fixed
+
+- `job wait` reported a **preempted** (or `CANCELLED by <uid>`) job as success: sacct's
+  `ExitCode` `0:SIG` was read as `0`. Signal kills now map to `128+SIG`.
+- A job that was preempted, requeued and then completed was classified by its *first* attempt;
+  the final attempt is what counts (`sacct -X`, last row). The queue's remote follow script had
+  the same first-row bug and stopped following a requeued job too early.
+- `job status --json` returned `[]` when sacct failed.
+- `job list --json` read `CANCELLED by 1000` as "still in progress".
+- `job tail` on a profile without `remote_dir` silently looked in the home directory.
+- `rcc config` text output never showed `queue_slots` / `queue_backend` / `queue_sbatch_options`.
+- A whitespace-only `-s` snippet crashed detached-run naming.
+
+### Changed
+
+- Usage errors exit `2` everywhere (typer's own option errors included). A missing tool on the
+  host (`sbatch`, `tmux`, `python3`) is reported as `127` with a hint, judged from the command's
+  own exit instead of a `command -v` round trip before every verb.
+- `rcc config --get` prints booleans as `true` / `false`.
+- `job submit` honors the profile's `[env]`, as the README had always claimed.
+- The "missing command" error of `rcc queue add` now matches `rcc run`'s wording.
+- Internals: one Slurm state table (`rcc.slurm_states`); `rcc.runplan.plan_run` and
+  `rcc.queue.plan_job` hold the option matrices of `run` / `queue add` as pure functions;
+  `push` and `pull` share one transfer procedure; the `--profile/--host/--remote-dir` options
+  and the profile resolver are declared once.
+
+## [0.3.2]
+
+- PyPI trusted publishing (OIDC).
+
+## [0.3.1]
+
+- Quiet rsync output by default; `-v` restores the live progress and stats.
+
+## [0.3.0]
+
+- Automation ergonomics: `--delete` (bounded) vs `--mirror`, `--keep-remote`, `run --result-json`,
+  `run -s`, `run --env`/`--env-file`/`--cwd`, `rcc job submit/list/status/tail/cancel/wait`,
+  `--json` on `config`/`status`/`job list`/`job status`, `rcc tunnel`, richer profiles
+  (`env`, `proxy_jump`, `identity_file`, `keep_remote`, `tunnel`).
+- Non-SLURM long runs: `rcc run --detach` + `rcc bg ps/logs/attach/wait/stop`; selective
+  `push`/`pull` by path.
+
+## [0.1.1]
+
+- `rcc job` and `rcc run -s` (issue #1).
+
+## [0.1.0]
+
+- First release: `init`, `push`/`pull`, `run`, `shell`, `status`/`close`, `config`, per-project
+  profiles with CLI overrides.

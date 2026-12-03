@@ -732,3 +732,5 @@ See the design docs for the full picture:
 - [`docs/superpowers/specs/2026-04-23-rcc-design.md`](docs/superpowers/specs/2026-04-23-rcc-design.md) — original v1 design.
 - [`docs/superpowers/specs/2026-06-28-rcc-issues-2-3.md`](docs/superpowers/specs/2026-06-28-rcc-issues-2-3.md) — issues #2 & #3: automation ergonomics, sync safety, lifecycle verbs, and a condensed usage tour.
 - [`docs/superpowers/specs/2026-11-30-rcc-queue.md`](docs/superpowers/specs/2026-11-30-rcc-queue.md) — `rcc queue`: task-spooler semantics, the built-in dispatcher, and Slurm as a switchable backend.
+- [`docs/superpowers/specs/2026-12-03-rcc-preemptible-partitions.md`](docs/superpowers/specs/2026-12-03-rcc-preemptible-partitions.md) — preemptible partitions: the `job wait` exit-code contract, `[slurm]` defaults, retries, `job partitions`.
+- [`CHANGELOG.md`](CHANGELOG.md) — what changed in each release.

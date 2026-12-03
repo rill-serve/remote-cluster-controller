@@ -403,7 +403,7 @@ def test_status_is_case_insensitive_free_but_exact_on_names(root: str):
 
 def test_daemon_process_runs_the_queue_and_exits_when_idle(root: str):
     source = Path(__file__).parents[1] / "src" / "rcc" / "_remote_queue.py"
-    options = {"root": root, "default_slots": 1, "poll": 0.2, "idle_timeout": 5}
+    options = {"root": root, "default_slots": 1, "poll": 0.2, "idle_timeout": 1}
     daemon = subprocess.Popen(
         [sys.executable, str(source), "daemon", json.dumps(options)],
         stdout=subprocess.DEVNULL,
@@ -433,7 +433,7 @@ def test_daemon_process_runs_the_queue_and_exits_when_idle(root: str):
 
 
 def test_second_daemon_refuses_to_double_dispatch(root: str):
-    options = {"root": root, "default_slots": 1, "poll": 0.2, "idle_timeout": 5}
+    options = {"root": root, "default_slots": 1, "poll": 0.2, "idle_timeout": 1}
     source = Path(__file__).parents[1] / "src" / "rcc" / "_remote_queue.py"
     first = subprocess.Popen(
         [sys.executable, str(source), "daemon", json.dumps(options)],
