@@ -223,7 +223,11 @@ def tail(
     remote_dir: str | None = typer.Option(None, "--remote-dir"),
 ) -> None:
     """Tail a job's Slurm log file inside remote_dir."""
-    resolved = _resolve(profile, host, remote_dir)
+    # The default log name (and any relative --file) is resolved inside
+    # remote_dir; without one we would silently look in the login node's home.
+    # An absolute --file does not need it.
+    needs_dir = filename is None or not filename.startswith("/")
+    resolved = _resolve(profile, host, remote_dir, require_remote_dir=needs_dir)
     code = slurm.tail(resolved, job_id, follow=follow, filename=filename)
     if code != 0:
         raise RemoteError("tail exited non-zero", exit_code=code)
