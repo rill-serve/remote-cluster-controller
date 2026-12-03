@@ -51,10 +51,14 @@ larger pieces live under `docs/superpowers/specs/`.
 - `rcc config --get` prints booleans as `true` / `false`.
 - `job submit` honors the profile's `[env]`, as the README had always claimed.
 - The "missing command" error of `rcc queue add` now matches `rcc run`'s wording.
-- Internals: one Slurm state table (`rcc.slurm_states`); `rcc.runplan.plan_run` and
-  `rcc.queue.plan_job` hold the option matrices of `run` / `queue add` as pure functions;
-  `push` and `pull` share one transfer procedure; the `--profile/--host/--remote-dir` options
-  and the profile resolver are declared once.
+- Internals: one Slurm state table (`rcc.slurm_states`), and `rcc.slurm` is a package
+  (`formats` → `wait` → `submit`, plus `status` and `partitions`) with the old module's names
+  re-exported; `rcc.runplan.plan_run` and `rcc.queue.plan_job` hold the option matrices of
+  `run` / `queue add` as pure functions; `push` and `pull` share one transfer procedure; the
+  `--profile/--host/--remote-dir` options and the profile resolver are declared once.
+- Tests reach the SSH transport through one seam (`rcc.ssh.run_remote*`), scripted by the
+  `fake_remote` / `fake_rsync` fixtures; `ensure_remote_path` goes through that seam too
+  instead of building its own ssh invocation.
 
 ## [0.3.2]
 
