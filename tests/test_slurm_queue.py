@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 
 from rcc import queue, slurm_queue
 from rcc.cli import app
-from rcc.config import Profile
+from rcc.config import Profile, SlurmSpec
 from rcc.errors import RemoteError
 
 runner = CliRunner()
@@ -161,6 +161,29 @@ def test_add_argv_wires_dependencies_gpus_and_profile_options():
 def test_add_argv_refuses_a_gpu_lock():
     with pytest.raises(RemoteError, match="does not use GPU lock files"):
         slurm_queue.add_argv(make_profile(), spec(gpu_lock="/tmp/rcc-gpu{N}.lock"), [])
+
+
+def test_add_argv_applies_profile_slurm_defaults_under_queue_options():
+    # [slurm] drives queue tasks like job submit; queue_sbatch_options follow and
+    # win per option name, so no duplicate --partition reaches sbatch.
+    profile = make_profile(
+        slurm=SlurmSpec(partition="preempt", qos="low", requeue=True, signal="B:USR1@60"),
+        queue_sbatch_options=("--partition=gpu", "--time=1:00:00"),
+    )
+    argv = slurm_queue.add_argv(profile, spec(), [])
+    assert argv.count("--partition=gpu") == 1 and "--partition=preempt" not in argv
+    assert "--qos=low" in argv and "--requeue" in argv and "--signal=B:USR1@60" in argv
+    assert "--time=1:00:00" in argv
+    # [slurm] options, then the free-form extras, then --wrap
+    assert argv.index("--qos=low") < argv.index("--time=1:00:00") < argv.index(argv[-1])
+
+
+def test_add_argv_without_slurm_spec_is_unchanged():
+    argv = slurm_queue.add_argv(make_profile(), spec(), [])
+    assert not any(
+        a.startswith(("--partition", "--qos", "--requeue", "--no-requeue", "--signal"))
+        for a in argv
+    )
 
 
 # -------------------------------- parsing ---------------------------------- #

@@ -46,7 +46,8 @@ class DockerSpec:
 
 @dataclass(frozen=True)
 class SlurmSpec:
-    """Profile defaults for ``rcc job submit`` (sbatch options).
+    """Profile defaults for every sbatch rcc submits: ``rcc job submit`` and the
+    Slurm backend of ``rcc queue`` (sbatch options).
 
     Every field is optional; ``None`` means "don't pass the flag, let the
     script's ``#SBATCH`` directive or the cluster default decide". CLI flags
@@ -91,7 +92,8 @@ class Profile:
     # Which scheduler backs ``rcc queue`` on this host: "auto" (Slurm when
     # sbatch is installed, else rcc's built-in dispatcher), "ssh", or "slurm".
     queue_backend: str | None = None
-    # Extra sbatch options for the Slurm backend (partition, time, account, ...).
+    # Extra sbatch options for the Slurm queue backend, appended after the
+    # profile's [slurm] defaults and winning per option (partition, time, ...).
     queue_sbatch_options: tuple[str, ...] = ()
 
 

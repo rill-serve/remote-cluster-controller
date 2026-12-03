@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from rcc import slurm
-from rcc.config import Profile
+from rcc.config import Profile, SlurmSpec
 from rcc.errors import RemoteError
 
 
@@ -129,6 +129,78 @@ def test_submit_result_failure_has_no_job_id(capsys):
         result = slurm.submit_result(make_profile(), "job.sh", [])
     assert result == slurm.SubmitResult(exit_code=1, job_id=None)
     assert "bad partition" in capsys.readouterr().err
+
+
+# ------------------------- [slurm] spec -> sbatch options ------------------ #
+
+
+def test_spec_options_empty_or_missing_spec():
+    assert slurm.spec_options(None) == []
+    assert slurm.spec_options(SlurmSpec()) == []
+
+
+def test_spec_options_full_spec_in_fixed_order():
+    spec = SlurmSpec(partition="preempt", qos="low", requeue=True, signal="B:USR1@60")
+    assert slurm.spec_options(spec) == [
+        "--partition=preempt",
+        "--qos=low",
+        "--requeue",
+        "--signal=B:USR1@60",
+    ]
+    assert slurm.spec_options(SlurmSpec(requeue=False)) == ["--no-requeue"]
+
+
+def test_spec_options_overrides_win_per_option():
+    spec = SlurmSpec(partition="preempt", qos="low", requeue=True, signal="B:USR1@60")
+    # --partition= given free-form: the spec's partition is dropped, the rest kept.
+    out = slurm.spec_options(spec, overrides=("--partition=gpu", "--time=4:00:00"))
+    assert out == ["--qos=low", "--requeue", "--signal=B:USR1@60"]
+    # every field can be overridden, in any spelling
+    assert slurm.spec_options(spec, overrides=("-p", "gpu")) == [
+        "--qos=low",
+        "--requeue",
+        "--signal=B:USR1@60",
+    ]
+    assert slurm.spec_options(spec, overrides=("-pgpu",))[0] == "--qos=low"
+    assert slurm.spec_options(spec, overrides=("--qos", "high")) == [
+        "--partition=preempt",
+        "--requeue",
+        "--signal=B:USR1@60",
+    ]
+    assert slurm.spec_options(spec, overrides=("--no-requeue",)) == [
+        "--partition=preempt",
+        "--qos=low",
+        "--signal=B:USR1@60",
+    ]
+    assert slurm.spec_options(spec, overrides=("--signal=B:TERM@30",)) == [
+        "--partition=preempt",
+        "--qos=low",
+        "--requeue",
+    ]
+    # options that name none of the four fields drop nothing
+    assert slurm.spec_options(
+        spec, overrides=("--time=1:00:00", "--account=proj")
+    ) == slurm.spec_options(spec)
+
+
+def test_overridden_fields_names_only():
+    assert slurm.overridden_fields([]) == set()
+    assert slurm.overridden_fields(
+        ("--partition=a", "-q", "x", "--no-requeue", "--signal=U@1")
+    ) == {
+        "partition",
+        "qos",
+        "requeue",
+        "signal",
+    }
+    # non-option tokens (e.g. a separate value) and unknown options are ignored
+    assert slurm.overridden_fields(("gpu", "--mem=4G", "--wrap=...")) == set()
+
+
+def test_submit_argv_and_spec_options_agree():
+    spec = SlurmSpec(partition="preempt", requeue=True)
+    via_argv = slurm.submit_argv("job.sh", [], partition=spec.partition, requeue=spec.requeue)
+    assert via_argv[1:3] == slurm.spec_options(spec)
 
 
 # ------------------------- --retry-on-preempt loop ------------------------- #

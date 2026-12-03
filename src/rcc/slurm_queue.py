@@ -285,7 +285,11 @@ def add_argv(profile: Profile, spec: dict[str, object], deps: list[str]) -> list
         )
     if spec.get("gpus"):
         argv.append(gres_option(spec["gpus"]))  # type: ignore[arg-type]
-    argv.extend(str(option) for option in profile.queue_sbatch_options or ())
+    # The profile's [slurm] defaults apply to queue tasks too; queue_sbatch_options
+    # come after and win per option (see slurm.spec_options).
+    extra = [str(option) for option in profile.queue_sbatch_options or ()]
+    argv.extend(slurm.spec_options(profile.slurm, overrides=extra))
+    argv.extend(extra)
     argv.append("--wrap=" + wrap_script(spec))
     return argv
 
@@ -504,7 +508,8 @@ def clear(profile: Profile) -> list[int]:
 def slots(profile: Profile, value: int | None = None) -> int:
     raise RemoteError(
         "the Slurm backend does not have rcc slots: concurrency comes from the "
-        "partition/QOS. Set limits with queue_sbatch_options (e.g. "
-        '["--partition=gpu", "--qos=normal"]) or your cluster policy',
+        "partition/QOS. Set them in the profile's [slurm] table or with "
+        'queue_sbatch_options (e.g. ["--partition=gpu", "--qos=normal"]), or by your '
+        "cluster policy",
         exit_code=2,
     )

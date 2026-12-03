@@ -52,7 +52,8 @@ remote_dir = "/path/on/remote" # change me
 # [profiles.default.docker.env]
 # HF_HOME = "/workspace/.cache/huggingface"
 
-# Default sbatch options for `rcc job submit` (CLI flags override per field).
+# Default sbatch options for `rcc job submit` and the Slurm backend of `rcc queue`
+# (CLI flags / queue_sbatch_options override per field).
 # requeue is only safe for scripts that resume from a checkpoint:
 # [profiles.default.slurm]
 # partition = "preempt"     # e.g. a preemptible partition

@@ -204,6 +204,11 @@ Both are the first things to check the day this meets a real preemptible queue.
 
 ## Not done / follow-ups
 
+- Done after the merge of `origin/main`: the Slurm backend of `rcc queue`
+  (`slurm_queue.add_argv`) now applies the profile's `[slurm]` table through
+  `slurm.spec_options()`, with `queue_sbatch_options` winning per option name
+  rather than relying on sbatch's last-occurrence behaviour. `job list` also
+  gained `Reason` etc. from that side.
 - `job list`/`job list --json` still carry no `Reason` column (a requeued job
   shows up as `PENDING` with `Reason=Priority`); cheap to add to the paired
   `SQUEUE_JSON_FORMAT`/`SQUEUE_JSON_FIELDS` if wanted.

@@ -60,14 +60,16 @@ remote_dir = "/abs/path/on/remote"
 # Which scheduler backs `rcc queue` here: "auto" (default; Slurm when the host
 # has sbatch, else rcc's built-in dispatcher), "ssh", or "slurm".
 # queue_backend = "slurm"
-# Extra sbatch flags for the Slurm backend (partition, time, account, qos, ...).
-# queue_sbatch_options = ["--partition=gpu", "--time=4:00:00"]
+# Extra sbatch flags for the Slurm queue backend, appended after the [slurm]
+# defaults below and winning per option (time, account, ...).
+# queue_sbatch_options = ["--time=4:00:00"]
 
 # Per-profile env defaults, honored by `rcc run` and `rcc job submit`:
 [profiles.myhost.env]
 TRITON_CACHE_DIR = "/scratch/cache"
 
-# Default sbatch options for `rcc job submit`; CLI flags override per field.
+# Default sbatch options for `rcc job submit` and the Slurm backend of `rcc queue`;
+# CLI flags and queue_sbatch_options override per field.
 # requeue is only safe for scripts that resume from a checkpoint:
 [profiles.myhost.slurm]
 partition = "preempt"
@@ -467,8 +469,11 @@ What changes, and why:
   the batch exit status is your command's, which is what `sacct`'s `ExitCode`
   reports back through `q wait`. `--output`/`--error` point at
   `.rcc-runs/<name>.log`, so `q logs`, `rcc bg logs` and `rcc pull` keep working.
-- Cluster policy goes in `queue_sbatch_options` (partition, time, account, qos,
-  constraint) — rcc does not grow a flag for every `sbatch` option.
+- The profile's `[slurm]` table (partition, qos, requeue, signal) applies to queue
+  tasks exactly as to `job submit`; `queue_sbatch_options` (time, account,
+  constraint, ...) is appended after it and wins per option — rcc does not grow a
+  flag for every `sbatch` option. Leave `requeue` off unless queued commands are
+  safe to restart from scratch.
 - `--gpus` must be `any:N` (`--gres=gpu:N`); Slurm picks the devices, so pinned
   indices are rejected instead of silently ignored. Inside Docker the GPU token
   becomes `device=${CUDA_VISIBLE_DEVICES}`, expanded by Slurm's allocation at

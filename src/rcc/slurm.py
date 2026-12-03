@@ -14,9 +14,10 @@ import re
 import shlex
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from rcc.config import Profile
+from rcc.config import Profile, SlurmSpec
 from rcc.errors import RemoteError
 from rcc.ssh import check_ssh_connection, run_remote, run_remote_capture
 
@@ -78,16 +79,7 @@ def submit_argv(
     script. ``requeue=None`` omits the flag and leaves the cluster default alone.
     """
     argv: list[str] = ["sbatch"]
-    if partition:
-        argv.append(f"--partition={partition}")
-    if qos:
-        argv.append(f"--qos={qos}")
-    if requeue is True:
-        argv.append("--requeue")
-    elif requeue is False:
-        argv.append("--no-requeue")
-    if signal:
-        argv.append(f"--signal={signal}")
+    argv.extend(_slurm_field_options(partition, qos, requeue, signal))
     if extra_env:
         exports = ",".join(f"{key}={value}" for key, value in extra_env)
         argv.append(f"--export=ALL,{exports}")
@@ -101,6 +93,78 @@ def submit_argv(
 
 def cancel_argv(job_id: str) -> list[str]:
     return ["scancel", job_id]
+
+
+# --------------------------------------------------------------------------- #
+# The [slurm] profile fields as sbatch options — shared by `job submit` and
+# the Slurm backend of `rcc queue`, so one profile drives every submission.
+# --------------------------------------------------------------------------- #
+
+# sbatch option names (long and short) that carry each [slurm] field; used to
+# let free-form options (queue_sbatch_options) override the spec per option
+# instead of relying on sbatch's last-occurrence behaviour.
+_SPEC_OPTION_NAMES: dict[str, tuple[str, ...]] = {
+    "partition": ("--partition", "-p"),
+    "qos": ("--qos", "-q"),
+    "requeue": ("--requeue", "--no-requeue"),
+    "signal": ("--signal",),
+}
+
+
+def _slurm_field_options(
+    partition: str | None, qos: str | None, requeue: bool | None, signal: str | None
+) -> list[str]:
+    """The four [slurm] fields as sbatch options, in a fixed order; None omits."""
+    out: list[str] = []
+    if partition:
+        out.append(f"--partition={partition}")
+    if qos:
+        out.append(f"--qos={qos}")
+    if requeue is True:
+        out.append("--requeue")
+    elif requeue is False:
+        out.append("--no-requeue")
+    if signal:
+        out.append(f"--signal={signal}")
+    return out
+
+
+def spec_options(spec: SlurmSpec | None, *, overrides: Sequence[str] = ()) -> list[str]:
+    """sbatch options for a profile's ``[slurm]`` defaults.
+
+    ``overrides`` are free-form sbatch options (``queue_sbatch_options``) that
+    win per option: a ``--partition=``/``-p`` among them drops the spec's
+    partition, ``--no-requeue`` drops its ``requeue``, and so on. Everything the
+    overrides don't name is kept. Empty for a missing or empty spec.
+    """
+    spec = spec or SlurmSpec()
+    taken = overridden_fields(overrides)
+    return _slurm_field_options(
+        spec.partition if "partition" not in taken else None,
+        spec.qos if "qos" not in taken else None,
+        spec.requeue if "requeue" not in taken else None,
+        spec.signal if "signal" not in taken else None,
+    )
+
+
+def overridden_fields(options: Sequence[str]) -> set[str]:
+    """Which ``[slurm]`` fields the free-form sbatch ``options`` already set.
+
+    Recognizes ``--name=value``, ``--name value`` and the short forms ``-p``/
+    ``-q`` (with the value attached or separate); only the option *name*
+    matters. Unknown options are ignored.
+    """
+    by_name = {name: field for field, names in _SPEC_OPTION_NAMES.items() for name in names}
+    taken: set[str] = set()
+    for raw in options:
+        token = str(raw).strip()
+        if not token.startswith("-"):
+            continue
+        name = token.split("=", 1)[0] if token.startswith("--") else token[:2]
+        field = by_name.get(name)
+        if field:
+            taken.add(field)
+    return taken
 
 
 def sacct_argv(job_id: str) -> list[str]:
