@@ -108,7 +108,7 @@ bg_app.command(name="stop")(_wrap(bg_cmd.stop))
 app.add_typer(bg_app, name="bg")
 
 job_app = typer.Typer(
-    help="Slurm job management: submit, list, status, tail, cancel.",
+    help="Slurm job management: submit, list, status, tail, wait, cancel, partitions.",
     no_args_is_help=True,
     add_completion=False,
 )
@@ -118,6 +118,7 @@ job_app.command(name="status")(_wrap(job_cmd.status))
 job_app.command(name="tail")(_wrap(job_cmd.tail))
 job_app.command(name="cancel")(_wrap(job_cmd.cancel))
 job_app.command(name="wait")(_wrap(job_cmd.wait))
+job_app.command(name="partitions")(_wrap(job_cmd.partitions))
 app.add_typer(job_app, name="job")
 
 

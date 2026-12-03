@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -70,6 +71,18 @@ def submit(
         help="Have Slurm signal the job before it is killed/time-limited, "
         "e.g. B:USR1@120 to checkpoint. Passed to sbatch --signal.",
     ),
+    retry_on_preempt: int = typer.Option(
+        0,
+        "--retry-on-preempt",
+        metavar="N",
+        min=0,
+        help="Resubmit up to N more times while the job is preempted and NOT "
+        "requeued (exit 125). Waits with rcc, so this implies no -W. "
+        "Prefer --requeue where the cluster allows it.",
+    ),
+    backoff: float = typer.Option(
+        30.0, "--backoff", metavar="SECONDS", min=0, help="Sleep between resubmits."
+    ),
     profile: str | None = typer.Option(None, "--profile"),
     host: str | None = typer.Option(None, "--host"),
     remote_dir: str | None = typer.Option(None, "--remote-dir"),
@@ -80,9 +93,16 @@ def submit(
     ``requeue``, ``signal``) and ``[env]``; the flags above override them one
     field at a time, and ``--extra-env`` overrides ``[env]`` per key.
 
+    ``--retry-on-preempt N`` submits, waits, and resubmits (up to N times) while
+    the job ends PREEMPTED without a requeue; rcc's exit code is then the final
+    job's (0, 125 if the retries ran out, or the job's own failure code).
     """
     if requeue and no_requeue:
         raise typer.BadParameter("--requeue and --no-requeue are mutually exclusive")
+    if retry_on_preempt and wait:
+        raise typer.BadParameter(
+            "--retry-on-preempt waits with rcc job wait; it cannot be combined with -W/--wait"
+        )
     resolved = _resolve(profile, host, remote_dir)
     spec = resolved.slurm or SlurmSpec()
     env = _layer_env(resolved.env, extra_env or [])
@@ -93,7 +113,22 @@ def submit(
         "requeue": True if requeue else False if no_requeue else spec.requeue,
         "signal": signal if signal is not None else spec.signal,
     }
-    code = slurm.submit(resolved, script, env, wait=wait, **submit_kw)
+    if retry_on_preempt:
+        code = slurm.submit_with_retry(
+            resolved, script, env, retry_preempted=retry_on_preempt, backoff=backoff, **submit_kw
+        )
+    else:
+        code = slurm.submit(resolved, script, env, wait=wait, **submit_kw)
+    # 125 from the retry loop means the retries ran out. Without --retry-on-preempt
+    # a 125 is just the job's own exit code (sbatch --wait propagates it) and
+    # must not be misreported as a preemption.
+    if retry_on_preempt and code == slurm.PREEMPTED_EXIT_CODE:
+        raise RemoteError(
+            f"job was preempted and not requeued after {retry_on_preempt} "
+            f"retr{'y' if retry_on_preempt == 1 else 'ies'}; raise --retry-on-preempt, "
+            "enable --requeue, or submit to a non-preemptible partition",
+            exit_code=code,
+        )
     if code != 0:
         raise RemoteError("sbatch exited non-zero", exit_code=code)
 
@@ -192,6 +227,13 @@ def wait(
     timeout: float | None = typer.Option(
         None, "--timeout", metavar="SECONDS", help="Give up after SECONDS (exit 124)."
     ),
+    json_output: bool = typer.Option(
+        False,
+        "--json",
+        help="Print a JSON summary {job_id, exit_code, timed_out, on, outcome{state, ok, "
+        "preempted, preempted_count, attempts, exit_code, signal, reason}} on stdout; "
+        "the exit code is the same as in text mode.",
+    ),
     profile: str | None = typer.Option(None, "--profile"),
     host: str | None = typer.Option(None, "--host"),
     remote_dir: str | None = typer.Option(None, "--remote-dir"),
@@ -202,13 +244,17 @@ def wait(
     failure, 125 if the job was preempted and not requeued, 124 on timeout
     (issue #2 P2). A job that was preempted and *did* get requeued keeps the
     same JOBID and is waited on across attempts; a note on stderr records how
-    many times it was preempted. Pairs with ``job submit`` to close the
-    submit->monitor loop without ``sbatch --wait``'s minutes-long silence.
+    many times it was preempted. ``--json`` puts the same facts on stdout for
+    wrappers, without changing the exit code. Pairs with ``job submit`` to close
+    the submit->monitor loop without ``sbatch --wait``'s minutes-long silence.
     """
     resolved = _resolve(profile, host, remote_dir)
     result = slurm.wait_outcome(resolved, job_id, on=on, timeout=timeout)
     outcome = result.outcome
-    if outcome is not None:
+    if json_output:
+        payload = slurm.wait_result_to_dict(job_id, result, on=on)
+        typer.echo(json.dumps(payload, indent=2))
+    elif outcome is not None:
         note = slurm.requeue_note(job_id, outcome)
         if note:
             typer.echo(note, err=True)
@@ -216,6 +262,33 @@ def wait(
         raise RemoteError(f"timed out after {timeout:g}s waiting for job {job_id}", exit_code=124)
     if result.exit_code != 0:
         raise RemoteError(slurm.describe_failure(job_id, outcome), exit_code=result.exit_code)
+
+
+def partitions(
+    name: str | None = typer.Argument(None, help="Only this partition (default: all)."),
+    json_output: bool = typer.Option(
+        False, "--json", help="Emit a JSON array of partition records."
+    ),
+    profile: str | None = typer.Option(None, "--profile"),
+    host: str | None = typer.Option(None, "--host"),
+    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+) -> None:
+    """List Slurm partitions and whether they are preemptible (scontrol show partition).
+
+    ``PREEMPTMODE`` comes straight from scontrol; ``-`` means this Slurm version
+    does not report it, in which case ``preemptible`` is null in ``--json``.
+    Under ``preempt/partition_prio`` the partitions with a lower ``TIER`` are the
+    ones that get preempted.
+    """
+    resolved = _resolve(profile, host, remote_dir)
+    rows = slurm.partitions(resolved, name)
+    if json_output:
+        typer.echo(json.dumps([dataclasses.asdict(r) for r in rows], indent=2))
+        return
+    if not rows:
+        typer.echo("no partitions reported", err=True)
+        return
+    typer.echo(slurm.format_partitions(rows))
 
 
 def _split_env(item: str) -> tuple[str, str]:

@@ -8,6 +8,7 @@ pipeline: rcc composes the remote command and streams the result back.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import shlex
 import sys
@@ -141,8 +142,8 @@ def submit_result(
     """Submit and report both the exit code and the parsed JOBID.
 
     Prints the ``Submitted batch job <id>`` line (or sbatch's raw output if
-    unrecognized) exactly as before, so callers that need the id (a submit →
-    wait → resubmit loop, say) get it without re-parsing what was printed.
+    unrecognized) exactly as before, so :func:`submit_with_retry` can learn the
+    id without re-parsing what it printed.
     """
     ensure_slurm(profile)
     argv = submit_argv(
@@ -440,6 +441,95 @@ def describe_failure(job_id: str, outcome: JobOutcome | None) -> str:
     return f"job {job_id} did not complete successfully ({detail})"
 
 
+def outcome_to_dict(outcome: JobOutcome) -> dict[str, object]:
+    """JSON view of a JobOutcome: its fields plus the ``ok``/``preempted`` flags.
+    Field names match the ``status --json`` rows (``exit_code`` is the job's
+    recorded return code, ``signal`` the signal that ended it)."""
+    out: dict[str, object] = dataclasses.asdict(outcome)
+    out["ok"] = outcome.ok
+    out["preempted"] = outcome.preempted
+    return out
+
+
+def wait_result_to_dict(
+    job_id: str, result: WaitResult, *, on: str | None = None
+) -> dict[str, object]:
+    """The ``job wait --json`` payload. ``exit_code`` is what rcc exits with (0 /
+    :data:`PREEMPTED_EXIT_CODE` / 124 / the job's code); ``outcome`` is None while
+    the job is still in the queue (``on`` reached, or ``timed_out``)."""
+    return {
+        "job_id": job_id,
+        "exit_code": result.exit_code,
+        "timed_out": result.timed_out,
+        "on": on,
+        "outcome": outcome_to_dict(result.outcome) if result.outcome is not None else None,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Client-side resubmit loop for clusters that don't requeue (--retry-on-preempt)
+# --------------------------------------------------------------------------- #
+
+
+def submit_with_retry(
+    profile: Profile,
+    script: str,
+    extra_env: list[tuple[str, str]] | None = None,
+    *,
+    retry_preempted: int = 0,
+    backoff: float = 30.0,
+    poll: float = 5.0,
+    dependency: str | None = None,
+    partition: str | None = None,
+    qos: str | None = None,
+    requeue: bool | None = None,
+    signal: str | None = None,
+) -> int:
+    """Submit, wait, and resubmit while the job is preempted *without* a requeue.
+
+    Bounded by ``retry_preempted`` extra attempts (0 = one submit + wait). Every
+    attempt prints its own ``Submitted batch job <id>`` line on stdout; progress
+    notes go to stderr. Returns the final :func:`wait_outcome` exit code: 0 once
+    a job COMPLETED, :data:`PREEMPTED_EXIT_CODE` when the retries were exhausted,
+    or the job's exit code on a real failure (which stops the loop at once).
+
+    This is the fallback for clusters whose partitions use ``PreemptMode=cancel``
+    or cap requeues: prefer Slurm's own ``--requeue`` where it is allowed, since
+    that survives the client disconnecting and keeps the JOBID. The loop is
+    idempotent per attempt, so re-running the same command resumes it.
+    """
+    retries_done = 0
+    while True:
+        submitted = submit_result(
+            profile,
+            script,
+            extra_env,
+            dependency=dependency,
+            partition=partition,
+            qos=qos,
+            requeue=requeue,
+            signal=signal,
+        )
+        if submitted.exit_code != 0 or submitted.job_id is None:
+            return submitted.exit_code
+        result = wait_outcome(profile, submitted.job_id, poll=poll)
+        outcome = result.outcome
+        if result.exit_code != PREEMPTED_EXIT_CODE or retries_done >= retry_preempted:
+            note = requeue_note(submitted.job_id, outcome) if outcome else None
+            if note:
+                print(note, file=sys.stderr)
+            return result.exit_code
+        retries_done += 1
+        detail = f" (Reason={outcome.reason})" if outcome and outcome.reason else ""
+        print(
+            f"job {submitted.job_id} was preempted{detail} and not requeued; "
+            f"resubmitting (attempt {retries_done + 1} of {retry_preempted + 1}) "
+            f"in {backoff:g}s",
+            file=sys.stderr,
+        )
+        time.sleep(backoff)
+
+
 # --------------------------------------------------------------------------- #
 # Structured (JSON) job listing/status (issue #2 P2)
 # --------------------------------------------------------------------------- #
@@ -531,3 +621,114 @@ def status_json(profile: Profile, job_id: str) -> list[dict[str, object]]:
     ensure_slurm(profile)
     result = run_remote_capture(profile, sacct_json_argv(job_id))
     return [_enrich(r) for r in parse_rows(result.stdout)]
+
+
+# --------------------------------------------------------------------------- #
+# Partition discovery: which partitions are preemptible (`job partitions`)
+# --------------------------------------------------------------------------- #
+
+# ``scontrol show partition -o`` prints one partition per line as space-separated
+# Key=Value pairs. Only Slurm versions/configs with partition-level preemption
+# expose PreemptMode there; when absent we report preemptible as unknown (None)
+# rather than guess.
+_NOT_PREEMPTIBLE_MODES = {"OFF", "NO", ""}
+
+
+@dataclass(frozen=True)
+class PartitionInfo:
+    name: str
+    default: bool
+    state: str
+    max_time: str
+    preempt_mode: str | None  # None when scontrol does not report it
+    priority_tier: int | None
+    preemptible: bool | None  # from preempt_mode; None = unknown
+
+
+PARTITION_COLUMNS = ("PARTITION", "DEFAULT", "STATE", "MAXTIME", "PREEMPTMODE", "TIER")
+
+
+def partitions_argv(name: str | None = None) -> list[str]:
+    """``scontrol show partition -o [NAME]`` — one partition per line."""
+    argv = ["scontrol", "show", "partition", "-o"]
+    if name:
+        argv.append(name)
+    return argv
+
+
+def parse_partitions(output: str) -> list[PartitionInfo]:
+    """Parse ``scontrol show partition -o`` into PartitionInfo rows, in order.
+
+    Preemptible is decided from ``PreemptMode`` only (anything but OFF/NO means
+    this partition's jobs may be preempted); absent -> None. ``PriorityTier``
+    is kept as a hint: under ``preempt/partition_prio`` the lower tiers are the
+    ones that get preempted.
+    """
+    rows: list[PartitionInfo] = []
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line or "=" not in line:
+            continue
+        pairs: dict[str, str] = {}
+        for token in line.split():
+            key, sep, value = token.partition("=")
+            if sep:
+                pairs[key] = value
+        name = pairs.get("PartitionName")
+        if not name:
+            continue
+        mode = pairs.get("PreemptMode")
+        if mode is not None:
+            mode = mode.upper()
+        tier_raw = pairs.get("PriorityTier")
+        try:
+            tier = int(tier_raw) if tier_raw is not None else None
+        except ValueError:
+            tier = None
+        rows.append(
+            PartitionInfo(
+                name=name,
+                default=pairs.get("Default", "").upper() == "YES",
+                state=pairs.get("State", ""),
+                max_time=pairs.get("MaxTime", ""),
+                preempt_mode=mode,
+                priority_tier=tier,
+                preemptible=(mode not in _NOT_PREEMPTIBLE_MODES) if mode is not None else None,
+            )
+        )
+    return rows
+
+
+def format_partitions(rows: list[PartitionInfo]) -> str:
+    """Fixed-width table; ``-`` marks a value scontrol did not report."""
+    cells = [
+        [
+            r.name,
+            "yes" if r.default else "no",
+            r.state or "-",
+            r.max_time or "-",
+            (r.preempt_mode or "").upper() or "-",
+            str(r.priority_tier) if r.priority_tier is not None else "-",
+        ]
+        for r in rows
+    ]
+    widths = [
+        max([len(col)] + [len(row[i]) for row in cells]) for i, col in enumerate(PARTITION_COLUMNS)
+    ]
+    lines = [
+        "  ".join(col.ljust(widths[i]) for i, col in enumerate(PARTITION_COLUMNS)).rstrip(),
+        *("  ".join(c.ljust(widths[i]) for i, c in enumerate(row)).rstrip() for row in cells),
+    ]
+    return "\n".join(lines)
+
+
+def partitions(profile: Profile, name: str | None = None) -> list[PartitionInfo]:
+    """List partitions (optionally just ``name``) via ``scontrol show partition -o``."""
+    ensure_slurm(profile)
+    result = run_remote_capture(profile, partitions_argv(name))
+    if result.returncode != 0:
+        raise RemoteError(
+            result.stderr.strip() or "scontrol show partition exited non-zero",
+            exit_code=result.returncode,
+        )
+    return parse_partitions(result.stdout)

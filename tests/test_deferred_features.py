@@ -343,6 +343,163 @@ def test_cli_job_wait_timeout_message(rcc_project: Path, monkeypatch):
     assert "timed out after 30s" in invoked.output
 
 
+def test_cli_job_wait_json_keeps_exit_code_and_puts_payload_on_stdout(
+    rcc_project: Path, monkeypatch
+):
+    # --json: structured summary on stdout, same exit code as text mode (125),
+    # and no prose note duplicated into stdout.
+    monkeypatch.chdir(rcc_project)
+    preempted = slurm.parse_outcome("PREEMPTED|0:9|Priority\n")
+    result = slurm.WaitResult(slurm.PREEMPTED_EXIT_CODE, preempted)
+    with patch("rcc.slurm.wait_outcome", return_value=result):
+        invoked = runner.invoke(app, ["job", "wait", "9", "--json"])
+    assert invoked.exit_code == 125
+    payload = json.loads(invoked.stdout)  # stdout is pure JSON
+    assert payload["job_id"] == "9" and payload["exit_code"] == 125
+    assert payload["outcome"]["preempted"] is True and payload["outcome"]["signal"] == 9
+    assert "preempted" in invoked.stderr  # the human hint still goes to stderr
+
+
+def test_cli_job_wait_json_requeued_success(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    outcome = slurm.JobOutcome("COMPLETED", 0, "", preempted_count=1, attempts=2)
+    with patch("rcc.slurm.wait_outcome", return_value=slurm.WaitResult(0, outcome)):
+        invoked = runner.invoke(app, ["job", "wait", "9", "--json", "--on", "RUNNING"])
+    assert invoked.exit_code == 0, invoked.output
+    payload = json.loads(invoked.stdout)
+    assert payload["on"] == "RUNNING"
+    assert payload["outcome"]["preempted_count"] == 1 and payload["outcome"]["ok"] is True
+    assert invoked.stderr == ""
+
+
+def test_cli_job_submit_retry_on_preempt_calls_loop(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    argv = [
+        "job",
+        "submit",
+        "job.sh",
+        "--retry-on-preempt",
+        "2",
+        "--backoff",
+        "5",
+        "-p",
+        "preempt",
+        "--signal",
+        "B:USR1@60",
+    ]
+    with (
+        patch("rcc.slurm.submit_with_retry", return_value=0) as loop,
+        patch("rcc.slurm.submit") as plain,
+    ):
+        invoked = runner.invoke(app, argv)
+        assert invoked.exit_code == 0, invoked.output
+    kw = loop.call_args.kwargs
+    assert kw["retry_preempted"] == 2 and kw["backoff"] == 5.0
+    assert kw["partition"] == "preempt" and kw["signal"] == "B:USR1@60"
+    assert "wait" not in kw
+    plain.assert_not_called()
+
+
+def test_cli_job_submit_retry_exhausted_reports_125_with_hint(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.submit_with_retry", return_value=slurm.PREEMPTED_EXIT_CODE) as loop:
+        invoked = runner.invoke(app, ["job", "submit", "job.sh", "--retry-on-preempt", "1"])
+    assert invoked.exit_code == 125
+    assert "after 1 retry" in invoked.output and "--requeue" in invoked.output
+    assert loop.call_args.kwargs["backoff"] == 30.0  # default
+
+
+def test_cli_job_submit_wait_exit_125_is_not_called_preemption(rcc_project: Path, monkeypatch):
+    # sbatch --wait propagates the job's own exit code; a script that exits 125
+    # is a plain failure, not a preemption report.
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.submit", return_value=125):
+        invoked = runner.invoke(app, ["job", "submit", "job.sh", "-W"])
+    assert invoked.exit_code == 125
+    assert "sbatch exited non-zero" in invoked.output
+    assert "preempted" not in invoked.output
+
+
+def test_cli_job_submit_without_retry_uses_plain_submit(rcc_project: Path, monkeypatch):
+    # The default path is untouched: no --retry-on-preempt -> slurm.submit, not the loop.
+    monkeypatch.chdir(rcc_project)
+    with (
+        patch("rcc.slurm.submit", return_value=0) as plain,
+        patch("rcc.slurm.submit_with_retry") as loop,
+    ):
+        invoked = runner.invoke(app, ["job", "submit", "job.sh", "-W"])
+        assert invoked.exit_code == 0, invoked.output
+    assert plain.call_args.kwargs["wait"] is True
+    loop.assert_not_called()
+
+
+def test_cli_job_submit_retry_rejects_sbatch_wait(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.submit_with_retry") as loop:
+        invoked = runner.invoke(app, ["job", "submit", "job.sh", "--retry-on-preempt", "2", "-W"])
+    assert invoked.exit_code != 0
+    assert "cannot be combined with -W" in invoked.output
+    loop.assert_not_called()
+
+
+def test_cli_job_submit_retry_rejects_negative(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.submit_with_retry") as loop:
+        invoked = runner.invoke(app, ["job", "submit", "job.sh", "--retry-on-preempt", "-1"])
+    assert invoked.exit_code != 0
+    loop.assert_not_called()
+
+
+# ------------------------------- job partitions ---------------------------- #
+
+
+def _partitions() -> list[slurm.PartitionInfo]:
+    return [
+        slurm.PartitionInfo("general", True, "UP", "1-00:00:00", "OFF", 1, False),
+        slurm.PartitionInfo("preempt", False, "UP", "4:00:00", "REQUEUE", 10, True),
+    ]
+
+
+def test_cli_job_partitions_text(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.partitions", return_value=_partitions()) as fn:
+        invoked = runner.invoke(app, ["job", "partitions"])
+    assert invoked.exit_code == 0, invoked.output
+    assert fn.call_args.args[1] is None
+    lines = invoked.output.splitlines()
+    assert lines[0].split() == ["PARTITION", "DEFAULT", "STATE", "MAXTIME", "PREEMPTMODE", "TIER"]
+    assert lines[1].startswith("general") and lines[2].startswith("preempt")
+    assert "REQUEUE" in lines[2]
+
+
+def test_cli_job_partitions_json_and_filter(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.partitions", return_value=_partitions()[1:]) as fn:
+        invoked = runner.invoke(app, ["job", "partitions", "preempt", "--json"])
+    assert invoked.exit_code == 0, invoked.output
+    assert fn.call_args.args[1] == "preempt"
+    rows = json.loads(invoked.stdout)
+    assert rows == [
+        {
+            "name": "preempt",
+            "default": False,
+            "state": "UP",
+            "max_time": "4:00:00",
+            "preempt_mode": "REQUEUE",
+            "priority_tier": 10,
+            "preemptible": True,
+        }
+    ]
+
+
+def test_cli_job_partitions_empty(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    with patch("rcc.slurm.partitions", return_value=[]):
+        invoked = runner.invoke(app, ["job", "partitions"])
+    assert invoked.exit_code == 0, invoked.output
+    assert "no partitions" in invoked.stderr
+
+
 # ------------------------------- job list/status --json --------------------- #
 
 
