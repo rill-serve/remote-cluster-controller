@@ -233,7 +233,7 @@ def test_wait_timeout_returns_none():
     with (
         patch("rcc.bg.has_session", return_value=True),
         patch("rcc.bg.read_status"),
-        patch("rcc.bg.time.monotonic", side_effect=[0.0, 10.0]),
+        patch("time.monotonic", side_effect=[0.0, 10.0]),
     ):
         assert bg.wait(make_profile(), "r", timeout=5, poll=0) is None
 

@@ -122,7 +122,7 @@ def test_slurm_wait_timeout_returns_124():
     with (
         patch("rcc.ssh.run_remote_capture", return_value=running),
         patch("time.sleep"),
-        patch("rcc.slurm.time.monotonic", side_effect=[0.0, 100.0]),
+        patch("time.monotonic", side_effect=[0.0, 100.0]),
     ):
         assert slurm.wait(p, "123", timeout=5, poll=0) == 124
 
