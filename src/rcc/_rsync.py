@@ -229,18 +229,14 @@ def _parse_count(text: str, pattern: re.Pattern[str]) -> int | None:
         return None
 
 
-def format_transfer_summary(
-    output: str, *, label: str = "", direction: str | None = None
-) -> str:
+def format_transfer_summary(output: str, *, label: str = "", direction: str | None = None) -> str:
     """Render a real rsync transfer as one concise line.
 
     ``direction`` ("upload"/"download") picks the verb (Pushed/Pulled) and which
     byte count to highlight — ``sent`` for a push, ``received`` for a pull.
     Falls back gracefully if rsync emitted no stats block at all.
     """
-    verb = {"upload": "Pushed", "download": "Pulled"}.get(
-        (direction or "").lower(), "Transferred"
-    )
+    verb = {"upload": "Pushed", "download": "Pulled"}.get((direction or "").lower(), "Transferred")
     files = _parse_count(output, _TRANSFERRED_RE)
     deleted = _parse_count(output, _DELETED_RE)
     size_token = None

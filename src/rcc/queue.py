@@ -157,7 +157,9 @@ def job_spec(
     return spec
 
 
-def add(profile: Profile, spec: dict[str, Any], *, after: list[str] | None = None) -> dict[str, Any]:
+def add(
+    profile: Profile, spec: dict[str, Any], *, after: list[str] | None = None
+) -> dict[str, Any]:
     """Submit ``spec`` to the queue; returns ``{id, name, after}``."""
     return call(profile, "submit", {"job": spec, "after": list(after or [])})
 
@@ -174,9 +176,9 @@ def daemon_start_script(profile: Profile, *, slots: int | None, idle_timeout: fl
     }
     if idle_timeout is not None:
         options["idle_timeout"] = idle_timeout
-    launch = (
-        "python3 -c %s daemon %s </dev/null >/dev/null 2>&1 &"
-        % (shlex.quote(source()), shlex.quote(json.dumps(options)))
+    launch = "python3 -c %s daemon %s </dev/null >/dev/null 2>&1 &" % (
+        shlex.quote(source()),
+        shlex.quote(json.dumps(options)),
     )
     return (
         "command -v python3 >/dev/null 2>&1 || "
@@ -286,7 +288,9 @@ def slots(profile: Profile, value: int | None = None) -> int:
 
 def stop(profile: Profile, refs: list[str], *, all: bool = False) -> list[int]:
     ensure_daemon(profile, slots=profile.queue_slots)
-    return [int(jid) for jid in call(profile, "stop", {"refs": refs, "all": all}).get("requested", [])]
+    return [
+        int(jid) for jid in call(profile, "stop", {"refs": refs, "all": all}).get("requested", [])
+    ]
 
 
 def clear(profile: Profile) -> list[int]:

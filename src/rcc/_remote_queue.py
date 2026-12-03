@@ -322,9 +322,7 @@ def _write_status(root, name, code):
 def _wrapper(root, job, command, env):
     log = _log_path(root, job["name"])
     status = _status_path(root, job["name"])
-    exports = "".join(
-        f"export {key}={shlex.quote(str(value))}; " for key, value in env.items()
-    )
+    exports = "".join(f"export {key}={shlex.quote(str(value))}; " for key, value in env.items())
     work = shlex.quote(job.get("cwd") or root)
     # Same shape as rcc.bg: tee the run and record PIPESTATUS[0], so the exit
     # code reaches .rcc-runs/<name>.status even if the dispatcher dies.
@@ -589,9 +587,7 @@ def _op_daemon(options):
         last_work = time.monotonic()
         try:
             while not state["stop"]:
-                busy = _tick(
-                    root, children, default_slots=default_slots, deny=deny
-                )
+                busy = _tick(root, children, default_slots=default_slots, deny=deny)
                 if busy:
                     last_work = time.monotonic()
                 elif not children and not _ids(root, PENDING):
@@ -705,7 +701,9 @@ def _gpu_claim(root, job, *, deny=()):
     else:
         count = int(spec.get("count") or 1)
         available = [index for index in _gpu_indices() if index not in deny]
-        candidates = [available[start : start + count] for start in range(len(available) - count + 1)]
+        candidates = [
+            available[start : start + count] for start in range(len(available) - count + 1)
+        ]
         if not candidates:
             raise ValueError("requested %d GPUs but only %d are usable" % (count, len(available)))
     for window in candidates:

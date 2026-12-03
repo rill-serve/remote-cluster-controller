@@ -55,7 +55,9 @@ def fake_cluster(monkeypatch: pytest.MonkeyPatch) -> dict:
         "sacct": SACCT_OUT,
         "sbatch": "Submitted batch job 4322\n",
         "scancel": "",
-        "command": subprocess.CompletedProcess(args=[], returncode=0, stdout="/usr/bin/sbatch\n", stderr=""),
+        "command": subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="/usr/bin/sbatch\n", stderr=""
+        ),
     }
 
     def fake_capture(_profile, argv, *, script=None, **_kw):
@@ -129,7 +131,10 @@ def test_wrap_script_quotes_arguments_with_spaces():
 
 def test_wrap_script_expands_slurms_gpu_allocation_at_runtime():
     body = slurm_queue.wrap_script(
-        spec(command=["docker", "run", "--gpus", queue.GPU_TOKEN, "img"], gpus={"mode": "any", "count": 2})
+        spec(
+            command=["docker", "run", "--gpus", queue.GPU_TOKEN, "img"],
+            gpus={"mode": "any", "count": 2},
+        )
     )
     # Unquoted, so Slurm's CUDA_VISIBLE_DEVICES expands inside the job.
     assert body.endswith("exec docker run --gpus device=${CUDA_VISIBLE_DEVICES} img")
@@ -144,9 +149,7 @@ def test_gres_option_accepts_counts_and_rejects_pinned_indices():
 
 def test_add_argv_wires_dependencies_gpus_and_profile_options():
     profile = make_profile(queue_sbatch_options=("--partition=gpu", "--time=4:00:00"))
-    argv = slurm_queue.add_argv(
-        profile, spec(gpus={"mode": "any", "count": 2}), ["4319", "4320"]
-    )
+    argv = slurm_queue.add_argv(profile, spec(gpus={"mode": "any", "count": 2}), ["4319", "4320"])
     assert "--dependency=afterany:4319:4320" in argv
     assert "--gres=gpu:2" in argv
     assert "--partition=gpu" in argv
@@ -209,7 +212,10 @@ def test_history_rows_ignore_job_steps(fake_cluster):
 
 
 def test_row_from_live_reports_pending_and_gpu_request(fake_cluster):
-    live, running = [slurm_queue.row_from_live(make_profile(), raw) for raw in slurm_queue.live_rows(make_profile())]
+    live, running = [
+        slurm_queue.row_from_live(make_profile(), raw)
+        for raw in slurm_queue.live_rows(make_profile())
+    ]
     assert live["state"] == "pending"
     assert live["id"] == 4321
     assert live["started"] is None
@@ -245,9 +251,7 @@ def test_ps_hides_history_by_default_and_merges_with_all(fake_cluster):
 def test_ps_caps_the_history_window_but_keeps_every_live_row(fake_cluster):
     # A week of the account's sacct history is hundreds of rows; `ps -l` shows
     # the newest few unless you ask for the whole window.
-    many = "\n".join(
-        f"{4400 - index}|old{index}|COMPLETED|0:0|x|y|" for index in range(30)
-    )
+    many = "\n".join(f"{4400 - index}|old{index}|COMPLETED|0:0|x|y|" for index in range(30))
     fake_cluster["state"]["sacct"] = many
     listing = slurm_queue.ps(make_profile(), all=True)
     ids = [row["id"] for row in listing["jobs"]]
@@ -257,7 +261,9 @@ def test_ps_caps_the_history_window_but_keeps_every_live_row(fake_cluster):
     assert max(finished) == 4400 and min(finished) == 4400 - slurm_queue.HISTORY_LIMIT + 1
     # -n 0 asks for the whole window; -n 2 for just the two newest.
     assert len(slurm_queue.ps(make_profile(), all=True, limit=0)["jobs"]) == 32
-    two_newest = [row["id"] for row in slurm_queue.ps(make_profile(), all=True, limit=2)["jobs"]][2:]
+    two_newest = [row["id"] for row in slurm_queue.ps(make_profile(), all=True, limit=2)["jobs"]][
+        2:
+    ]
     assert two_newest == [4399, 4400]  # ascending, like the rest of the table
     # Old rows still resolve by name and id, they are only hidden from ps.
     assert slurm_queue.resolve_id(make_profile(), 4400 - 29) == str(4400 - 29)
@@ -445,7 +451,9 @@ def test_q_ps_merged_view_tags_rows_with_their_backend(monkeypatch: pytest.Monke
         "jobs": [{"id": 1, "name": "local", "state": "running", "backend": "ssh", "after": []}],
     }
 
-    monkeypatch.setattr("rcc.commands.queue.queue.ps", lambda _p, *, all=False, limit=None: ssh_rows)
+    monkeypatch.setattr(
+        "rcc.commands.queue.queue.ps", lambda _p, *, all=False, limit=None: ssh_rows
+    )
     monkeypatch.setattr(
         "rcc.commands.queue.slurm_queue.ps",
         lambda _p, *, all=False, limit=None: {
@@ -505,9 +513,7 @@ def test_q_ps_renders_the_slurm_view(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_q_logs_and_wait_route_through_the_slurm_backend(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(
-        "rcc.commands.queue.slurm_queue.resolve_ref", lambda _p, ref: "4320"
-    )
+    monkeypatch.setattr("rcc.commands.queue.slurm_queue.resolve_ref", lambda _p, ref: "4320")
     monkeypatch.setattr(
         "rcc.commands.queue.slurm_queue.status",
         lambda _p, ref: {"id": 4320, "state": "running", "job": {"name": "train"}},
@@ -525,4 +531,4 @@ def test_q_logs_and_wait_route_through_the_slurm_backend(monkeypatch: pytest.Mon
 def test_wrap_script_expands_a_home_relative_cwd():
     body = slurm_queue.wrap_script({"cwd": "~/scratch", "command": ["ls"]})
     assert 'cd -- "$HOME"/scratch' in body.splitlines()
-    assert 'exec ls' in body.splitlines()
+    assert "exec ls" in body.splitlines()

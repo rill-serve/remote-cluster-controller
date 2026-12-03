@@ -454,14 +454,18 @@ def test_load_config_rejects_bad_docker_mount_mode(tmp_path: Path):
 def test_queue_slots_is_parsed(tmp_path: Path):
     project = _rich_config(tmp_path)
     path = project / ".rcc" / "config.toml"
-    path.write_text(path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_slots = 3'))
+    path.write_text(
+        path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_slots = 3')
+    )
     assert resolve_profile(project).queue_slots == 3
 
 
 def test_queue_slots_must_be_a_positive_integer(tmp_path: Path):
     project = _rich_config(tmp_path)
     path = project / ".rcc" / "config.toml"
-    path.write_text(path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_slots = 0'))
+    path.write_text(
+        path.read_text().replace('remote_dir = "/r"', 'remote_dir = "/r"\nqueue_slots = 0')
+    )
     with pytest.raises(ConfigError, match="queue_slots"):
         resolve_profile(project)
 

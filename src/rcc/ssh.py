@@ -227,7 +227,9 @@ def build_docker_invocation(
     tty: bool = False,
 ) -> str:
     """Build the Docker argv as a shell-safe string for execution on the remote host."""
-    return _shell_join(build_docker_argv(remote_dir, work_dir, docker, argv, script=script, tty=tty))
+    return _shell_join(
+        build_docker_argv(remote_dir, work_dir, docker, argv, script=script, tty=tty)
+    )
 
 
 def _docker_user_command(argv: list[str], script: str | None) -> list[str]:

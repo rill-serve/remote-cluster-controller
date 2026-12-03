@@ -481,13 +481,28 @@ def test_submit_wait_streams_and_propagates_exit_code():
 
 
 def test_list_prints_running_job_once(capsys):
-    output = "\n".join([
-        "cluster:",
-        "\x1f".join([
-            "73024", "build|test", "normal", "RUNNING", "7:59", "nid[001,003]",
-            "None", "1:30:00", "2026-07-03T17:13:40", "", "a-infra", "2026-07-03T17:00:00", "2",
-        ]),
-    ])
+    output = "\n".join(
+        [
+            "cluster:",
+            "\x1f".join(
+                [
+                    "73024",
+                    "build|test",
+                    "normal",
+                    "RUNNING",
+                    "7:59",
+                    "nid[001,003]",
+                    "None",
+                    "1:30:00",
+                    "2026-07-03T17:13:40",
+                    "",
+                    "a-infra",
+                    "2026-07-03T17:00:00",
+                    "2",
+                ]
+            ),
+        ]
+    )
     result = subprocess.CompletedProcess([], 0, output, "")
     with (
         patch("rcc.slurm.run_remote_capture", return_value=result) as cap,
@@ -520,7 +535,10 @@ def test_update_passes_dependency_to_scontrol(dependency):
     with patch("rcc.slurm.run_remote", return_value=3) as run, patch("rcc.slurm.ensure_slurm"):
         assert slurm.update(make_profile(), "9_2", dependency) == 3
         assert run.call_args.args[1] == [
-            "scontrol", "update", "JobId=9_2", f"Dependency={dependency}"
+            "scontrol",
+            "update",
+            "JobId=9_2",
+            f"Dependency={dependency}",
         ]
 
 

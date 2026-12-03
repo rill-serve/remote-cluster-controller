@@ -93,7 +93,9 @@ def add(
         "'0,1' pins indices (rcc dispatcher only).",
     ),
     gpu_lock: str | None = typer.Option(
-        None, "--gpu-lock", metavar="PATH",
+        None,
+        "--gpu-lock",
+        metavar="PATH",
         help="Shared lock path; {N} expands to each GPU index, a path without {N} locks "
         "the whole host.",
     ),
@@ -122,9 +124,7 @@ def add(
     """
     argv = list(ctx.args)
     if shell is None and not argv:
-        raise typer.BadParameter(
-            "missing command (use -- to separate, or -s for a shell snippet)"
-        )
+        raise typer.BadParameter("missing command (use -- to separate, or -s for a shell snippet)")
     if shell is not None and argv:
         raise typer.BadParameter("-s/--shell cannot be combined with extra positional arguments")
     resolved = _resolve(profile, host, remote_dir)
@@ -202,9 +202,7 @@ def add(
     if result.get("after"):
         dep = " after " + ", ".join(str(jid) for jid in result["after"])
     name = result.get("name") or spec["name"]
-    typer.echo(
-        f"Queued {result['id']} ({name}) on {resolved.host} via {backend_name}{dep}."
-    )
+    typer.echo(f"Queued {result['id']} ({name}) on {resolved.host} via {backend_name}{dep}.")
     typer.echo(f"  logs: rcc q logs {result['id']} -f   wait: rcc q wait {result['id']}")
 
 
@@ -361,9 +359,7 @@ def clear(
     resolved = _resolve(profile, host, remote_dir)
     _, target = _backend(resolved, backend)
     removed = target.clear(resolved)
-    typer.echo(
-        f"Cleared {len(removed)} finished job(s)." if removed else "Nothing to clear."
-    )
+    typer.echo(f"Cleared {len(removed)} finished job(s)." if removed else "Nothing to clear.")
 
 
 def slots(

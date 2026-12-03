@@ -271,9 +271,7 @@ def test_cli_jobs_accept_user_profiles_outside_projects(
     tmp_path: Path, isolated_user_config: Path, monkeypatch
 ):
     isolated_user_config.parent.mkdir(parents=True)
-    isolated_user_config.write_text(
-        '[profiles.alpha]\nhost = "a"\n[profiles.beta]\nhost = "b"\n'
-    )
+    isolated_user_config.write_text('[profiles.alpha]\nhost = "a"\n[profiles.beta]\nhost = "b"\n')
     monkeypatch.chdir(tmp_path)
     with (
         patch("rcc.slurm.list_jobs_json", return_value=[]) as list_fn,

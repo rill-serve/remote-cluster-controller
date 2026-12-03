@@ -512,7 +512,9 @@ def test_q_add_builds_a_spec_and_starts_the_dispatcher(rcc_project: Path, monkey
 
     monkeypatch.setattr("rcc.commands.queue.queue.add", fake_add)
     monkeypatch.setattr("rcc.commands.queue.queue.ensure_daemon", lambda *a, **k: True)
-    result = runner.invoke(app, ["q", "add", "--name", "sweep.1", "--env", "E=1", "--", "python", "t.py"])
+    result = runner.invoke(
+        app, ["q", "add", "--name", "sweep.1", "--env", "E=1", "--", "python", "t.py"]
+    )
     assert result.exit_code == 0, result.output
     assert captured["spec"]["name"] == "sweep-1"
     assert captured["spec"]["command"] == ["python", "t.py"]
@@ -624,7 +626,9 @@ def test_q_stop_requires_a_target(rcc_project: Path, monkeypatch):
 
 def test_queue_ps_json_passes_the_payload_through(rcc_project: Path, monkeypatch):
     monkeypatch.chdir(rcc_project)
-    monkeypatch.setattr("rcc.commands.queue.queue.ps", lambda _p, *, all=False, limit=None: _payload())
+    monkeypatch.setattr(
+        "rcc.commands.queue.queue.ps", lambda _p, *, all=False, limit=None: _payload()
+    )
     result = runner.invoke(app, ["queue", "ps", "--json"])
     assert result.exit_code == 0
     assert json.loads(result.output)["slots"] == 2
@@ -668,9 +672,7 @@ def test_client_wait_reports_cancelled_before_start_as_143(monkeypatch):
 
 
 def test_client_wait_times_out(monkeypatch):
-    monkeypatch.setattr(
-        queue, "status", lambda _p, _ref: {"id": 1, "state": "running", "job": {}}
-    )
+    monkeypatch.setattr(queue, "status", lambda _p, _ref: {"id": 1, "state": "running", "job": {}})
     assert queue.wait(make_profile(), 1, timeout=0.05, poll=0.01) is None
 
 
@@ -681,8 +683,14 @@ def test_reusing_a_name_does_not_clobber_an_earlier_job(root: str):
     assert submit(root, "sweep")["name"] == "sweep-3"
     drain(root, {})
     logs = sorted(path.name for path in Path(root, ".rcc-runs").glob("sweep*"))
-    assert logs == ["sweep-2.log", "sweep-2.status", "sweep-3.log", "sweep-3.status",
-                    "sweep.log", "sweep.status"]
+    assert logs == [
+        "sweep-2.log",
+        "sweep-2.status",
+        "sweep-3.log",
+        "sweep-3.status",
+        "sweep.log",
+        "sweep.status",
+    ]
 
 
 def test_client_round_trips_through_the_shipped_script(rcc_project: Path, monkeypatch):

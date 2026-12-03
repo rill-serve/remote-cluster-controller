@@ -187,8 +187,7 @@ def _parse_profile(
     if queue_backend is not None:
         if not isinstance(queue_backend, str) or queue_backend not in QUEUE_BACKENDS:
             raise ConfigError(
-                f"{path}: profile '{name}' queue_backend must be one of "
-                f"{', '.join(QUEUE_BACKENDS)}"
+                f"{path}: profile '{name}' queue_backend must be one of {', '.join(QUEUE_BACKENDS)}"
             )
     sbatch_options = body.get("queue_sbatch_options", [])
     if not isinstance(sbatch_options, list) or any(

@@ -35,6 +35,7 @@ app = typer.Typer(
     pretty_exceptions_enable=False,
 )
 
+
 @app.callback()
 def _root(
     verbose: bool = typer.Option(False, "-v", "--verbose", help="Verbose logging"),

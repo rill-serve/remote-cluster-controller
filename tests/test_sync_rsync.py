@@ -505,9 +505,7 @@ def test_run_rsync_quiet_captures_and_prints_summary(_no_verbose, capsys):
 
     def fake_run(argv, **kwargs):
         captured["kwargs"] = kwargs
-        return subprocess.CompletedProcess(
-            args=argv, returncode=0, stdout=_STATS, stderr=""
-        )
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout=_STATS, stderr="")
 
     with patch("rcc._rsync.subprocess.run", side_effect=fake_run):
         run_rsync(["rsync", "-a"], label="h:/srv/app/", direction="upload")
@@ -538,7 +536,7 @@ def test_run_rsync_quiet_error_includes_stderr_tail(_no_verbose):
             args=argv,
             returncode=23,
             stdout="",
-            stderr="rsync: change_dir \"/nope\" failed: No such file (2)\n"
+            stderr='rsync: change_dir "/nope" failed: No such file (2)\n'
             "rsync error: some files could not be transferred\n",
         )
 

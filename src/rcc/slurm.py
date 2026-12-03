@@ -136,7 +136,9 @@ def ensure_slurm(profile: Profile) -> None:
             exit_code=127,
         )
     detail = f": {stderr}" if stderr else ""
-    raise RemoteError(f"could not check Slurm on {profile.host}{detail}", exit_code=result.returncode)
+    raise RemoteError(
+        f"could not check Slurm on {profile.host}{detail}", exit_code=result.returncode
+    )
 
 
 @dataclass(frozen=True)
@@ -248,7 +250,9 @@ def cancel(profile: Profile, job_id: str) -> int:
 
 def update(profile: Profile, job_id: str, dependency: str) -> int:
     ensure_slurm(profile)
-    return run_remote(profile, ["scontrol", "update", f"JobId={job_id}", f"Dependency={dependency}"])
+    return run_remote(
+        profile, ["scontrol", "update", f"JobId={job_id}", f"Dependency={dependency}"]
+    )
 
 
 # --------------------------------------------------------------------------- #

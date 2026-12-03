@@ -261,7 +261,10 @@ def test_list_jobs_json_merges_estimates_without_removing_active_jobs():
     ):
         rows = slurm.list_jobs_json(PROFILE, start=True)
     assert [(row["JobID"], row["StartTime"]) for row in rows] == [
-        ("100", "17:00"), ("101_4", "18:00"), ("102", None), ("103", None),
+        ("100", "17:00"),
+        ("101_4", "18:00"),
+        ("102", None),
+        ("103", None),
     ]
     assert "--start" in cap.call_args.kwargs["script"]
 
