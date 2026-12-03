@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import typer
 
 from rcc import gpu
-from rcc.config import resolve_profile, validate_gpu_lock
-from rcc.context import merge_cli_overrides
+from rcc.config import validate_gpu_lock
+from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 
 
 def gpus(
@@ -19,19 +18,12 @@ def gpus(
         "{N} is a host-wide lock.",
     ),
     json_output: bool = typer.Option(False, "--json", help="Emit GPU state and ownership as JSON."),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Show the host's NVIDIA GPUs, compute processes and active GPU claims."""
-    overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
-    resolved = resolve_profile(
-        Path.cwd(),
-        profile_name=overrides.profile,
-        host_override=overrides.host,
-        remote_dir_override=overrides.remote_dir,
-        require_remote_dir=False,
-    )
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=False)
     lock = gpu_lock if gpu_lock is not None else resolved.gpu_lock or gpu.DEFAULT_LOCK
     try:
         validate_gpu_lock(lock)

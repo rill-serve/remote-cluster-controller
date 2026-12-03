@@ -2,31 +2,13 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from pathlib import Path
 
 import typer
 
 from rcc import slurm
-from rcc.config import Profile, SlurmSpec, resolve_profile
-from rcc.context import merge_cli_overrides
+from rcc.config import SlurmSpec
+from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.errors import RemoteError
-
-
-def _resolve(
-    profile: str | None,
-    host: str | None,
-    remote_dir: str | None,
-    *,
-    require_remote_dir: bool = False,
-) -> Profile:
-    overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
-    return resolve_profile(
-        Path.cwd(),
-        profile_name=overrides.profile,
-        host_override=overrides.host,
-        remote_dir_override=overrides.remote_dir,
-        require_remote_dir=require_remote_dir,
-    )
 
 
 def submit(
@@ -87,9 +69,9 @@ def submit(
     backoff: float = typer.Option(
         30.0, "--backoff", metavar="SECONDS", min=0, help="Sleep between resubmits."
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Submit a Slurm batch script (sbatch) and print the allocated JOBID.
 
@@ -107,7 +89,7 @@ def submit(
         raise typer.BadParameter(
             "--retry-on-preempt waits with rcc job wait; it cannot be combined with -W/--wait"
         )
-    resolved = _resolve(profile, host, remote_dir, require_remote_dir=True)
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=True)
     spec = resolved.slurm or SlurmSpec()
     env = _layer_env(resolved.env, extra_env or [])
     submit_kw = {
@@ -153,12 +135,12 @@ def list_jobs(
     start: bool = typer.Option(
         False, "--start", help="Include Slurm's pending job start estimates."
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """List your Slurm jobs (squeue)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=False)
     if json_output:
         rows = slurm.list_jobs_json(resolved, start=start)
         typer.echo(json.dumps(rows, indent=2))
@@ -176,12 +158,12 @@ def update(
         metavar="TYPE:JOBID",
         help="Replace the job dependency. Pass an empty string to clear it.",
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Update an existing job's dependency (scontrol update)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=False)
     code = slurm.update(resolved, job_id, dependency)
     if code != 0:
         raise RemoteError(
@@ -197,12 +179,12 @@ def status(
         help="Emit a JSON array of sacct records (main job + steps); each row "
         "gains parsed exit_code/signal and an ok flag.",
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Show accounting info for a job (sacct)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=False)
     if json_output:
         rows = slurm.status_json(resolved, job_id)
         typer.echo(json.dumps(rows, indent=2))
@@ -222,16 +204,16 @@ def tail(
         "--file",
         help="Override the log filename (default: slurm-<JOBID>.out in remote_dir).",
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Tail a job's Slurm log file inside remote_dir."""
     # The default log name (and any relative --file) is resolved inside
     # remote_dir; without one we would silently look in the login node's home.
     # An absolute --file does not need it.
     needs_dir = filename is None or not filename.startswith("/")
-    resolved = _resolve(profile, host, remote_dir, require_remote_dir=needs_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=needs_dir)
     code = slurm.tail(resolved, job_id, follow=follow, filename=filename)
     if code != 0:
         raise RemoteError("tail exited non-zero", exit_code=code)
@@ -239,12 +221,12 @@ def tail(
 
 def cancel(
     job_id: str = typer.Argument(..., help="Slurm JOBID."),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Cancel a Slurm job (scancel)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=False)
     code = slurm.cancel(resolved, job_id)
     if code != 0:
         raise RemoteError(
@@ -270,9 +252,9 @@ def wait(
         "preempted, preempted_count, attempts, exit_code, signal, reason}} on stdout; "
         "the exit code is the same as in text mode.",
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Block until a Slurm job finishes (or reaches --on STATE).
 
@@ -284,7 +266,7 @@ def wait(
     wrappers, without changing the exit code. Pairs with ``job submit`` to close
     the submit->monitor loop without ``sbatch --wait``'s minutes-long silence.
     """
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=False)
     result = slurm.wait_outcome(resolved, job_id, on=on, timeout=timeout)
     outcome = result.outcome
     if json_output:
@@ -305,9 +287,9 @@ def partitions(
     json_output: bool = typer.Option(
         False, "--json", help="Emit a JSON array of partition records."
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """List Slurm partitions and whether they are preemptible (scontrol show partition).
 
@@ -316,7 +298,7 @@ def partitions(
     Under ``preempt/partition_prio`` the partitions with a lower ``TIER`` are the
     ones that get preempted.
     """
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=False)
     rows = slurm.partitions(resolved, name)
     if json_output:
         typer.echo(json.dumps([dataclasses.asdict(r) for r in rows], indent=2))

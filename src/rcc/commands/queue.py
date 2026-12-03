@@ -23,25 +23,10 @@ import typer
 
 from rcc import bg, gpu, queue, slurm_queue
 from rcc.commands.run import _auto_name, _resolve_docker_target, _resolve_env
-from rcc.config import Profile, resolve_profile, validate_gpu_lock
-from rcc.context import merge_cli_overrides
+from rcc.config import Profile, validate_gpu_lock
+from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.errors import RemoteError
 from rcc.ssh import build_docker_argv, run_remote
-
-
-def _resolve(
-    profile: str | None,
-    host: str | None,
-    remote_dir: str | None,
-) -> Profile:
-    overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
-    return resolve_profile(
-        Path.cwd(),
-        profile_name=overrides.profile,
-        host_override=overrides.host,
-        remote_dir_override=overrides.remote_dir,
-        require_remote_dir=True,
-    )
 
 
 def _backend_option(help_text: str | None = None) -> typer.Option:
@@ -110,9 +95,9 @@ def add(
     ),
     docker_env: list[str] | None = typer.Option(None, "--docker-env", metavar="KEY=VAL"),
     backend: str | None = _backend_option(),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Submit a command to the queue (``ts cmd ...``), or to Slurm with --backend slurm.
 
@@ -127,7 +112,7 @@ def add(
         raise typer.BadParameter("missing command (use -- to separate, or -s for a shell snippet)")
     if shell is not None and argv:
         raise typer.BadParameter("-s/--shell cannot be combined with extra positional arguments")
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     backend_name, target = _backend(resolved, backend)
     cli_env = _resolve_env({}, env or [], env_file)
     merged_env = dict(resolved.env)
@@ -220,12 +205,12 @@ def ps(
     backend: str | None = _backend_option(
         "Which queue to read; 'all' merges both (adds a BACKEND column)."
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Show queued, running, and (with -l) finished jobs."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     requested = (backend or resolved.queue_backend or "auto").strip().lower()
     merged = requested in {"all", "both"}
     if merged:
@@ -282,12 +267,12 @@ def logs(
     ref: str | None = typer.Argument(None, help="Job id or name (default: the newest job)."),
     follow: bool = typer.Option(False, "--follow", "-f", help="Follow the log (tail -f)."),
     backend: str | None = _backend_option(),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Print (or follow) a queued job's output (task-spooler's `ts -c`/`-t`)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     _, target = _backend(resolved, backend)
     job_id = target.resolve_ref(resolved, ref)
     info = target.status(resolved, job_id)
@@ -312,12 +297,12 @@ def wait(
         None, "--timeout", metavar="SECONDS", help="Give up after SECONDS (exit 124)."
     ),
     backend: str | None = _backend_option(),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Block until a queued job finishes; exit with its exit code (``ts -w``)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     _, target = _backend(resolved, backend)
     code = target.wait(resolved, ref, timeout=timeout)
     if code is None:
@@ -331,14 +316,14 @@ def stop(
     refs: list[str] | None = typer.Argument(None, help="Job id(s) or name(s)."),
     all_jobs: bool = typer.Option(False, "--all", "-a", help="Stop every queued and running job."),
     backend: str | None = _backend_option(),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Cancel queued or running jobs (task-spooler's `ts -k`)."""
     if not refs and not all_jobs:
         raise typer.BadParameter("pass a job id/name or --all")
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     _, target = _backend(resolved, backend)
     if target is slurm_queue and all_jobs:
         slurm_queue.stop(resolved, [], all=True)  # raises the helpful refusal
@@ -351,12 +336,12 @@ def stop(
 
 def clear(
     backend: str | None = _backend_option(),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Drop finished jobs from the list (task-spooler's `ts -C`)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     _, target = _backend(resolved, backend)
     removed = target.clear(resolved)
     typer.echo(f"Cleared {len(removed)} finished job(s)." if removed else "Nothing to clear.")
@@ -367,24 +352,24 @@ def slots(
         None, min=1, max=256, help="New concurrency limit (omit to read it)."
     ),
     backend: str | None = _backend_option(),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Get or set how many jobs may run at once (task-spooler's `ts -S`)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     _, target = _backend(resolved, backend)
     count = target.slots(resolved, value)
     typer.echo(f"slots {count}")
 
 
 def kill_server(
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Stop the dispatcher (it exits after taking its running jobs down)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     if queue.resolve_backend(resolved) != "ssh":
         typer.echo("nothing to stop: this host's queue is Slurm, not rcc's dispatcher.")
         return
@@ -395,12 +380,12 @@ def kill_server(
 
 
 def daemon(
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Run the dispatcher in the foreground (debugging: Ctrl-C to stop)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     options = {
         "root": resolved.remote_dir,
         "default_slots": resolved.queue_slots or queue.DEFAULT_SLOTS,

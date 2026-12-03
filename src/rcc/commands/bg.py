@@ -6,8 +6,14 @@ from pathlib import Path
 import typer
 
 from rcc import bg
-from rcc.config import Profile, load_layered_config, resolve_profile
-from rcc.context import merge_cli_overrides
+from rcc.config import Profile, load_layered_config
+from rcc.context import (
+    HostOpt,
+    ProfileOpt,
+    RemoteDirOpt,
+    merge_cli_overrides,
+    resolve_profile_cli,
+)
 from rcc.errors import RemoteError
 
 
@@ -68,27 +74,10 @@ def _resolve_target(start: Path, resolved: Profile, name: str | None) -> tuple[P
         raise
 
 
-def _resolve(
-    profile: str | None,
-    host: str | None,
-    remote_dir: str | None,
-    *,
-    require_remote_dir: bool = True,
-) -> Profile:
-    overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
-    return resolve_profile(
-        Path.cwd(),
-        profile_name=overrides.profile,
-        host_override=overrides.host,
-        remote_dir_override=overrides.remote_dir,
-        require_remote_dir=require_remote_dir,
-    )
-
-
 def ps(
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """List running rcc detached sessions (tmux)."""
     overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
@@ -100,7 +89,9 @@ def ps(
             for name, p in load_layered_config(Path.cwd()).profiles.items()
         }
     else:
-        targets = {"(resolved)": _resolve(profile, host, remote_dir, require_remote_dir=False)}
+        targets = {
+            "(resolved)": resolve_profile_cli(profile, host, remote_dir, require_remote_dir=False)
+        }
     rows = []
     for pname, p in targets.items():
         try:
@@ -118,12 +109,12 @@ def ps(
 def logs(
     name: str | None = typer.Argument(None, help="Session name (default: the sole running one)."),
     follow: bool = typer.Option(False, "--follow", "-f", help="Follow the log (tail -f)."),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Tail the log of a detached run (in remote_dir/.rcc-runs/<name>.log)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     resolved, target = _resolve_target(Path.cwd(), resolved, name)
     code = bg.logs(resolved, target, follow=follow)
     if code != 0:
@@ -132,12 +123,12 @@ def logs(
 
 def attach(
     name: str | None = typer.Argument(None, help="Session name (default: the sole running one)."),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Attach to a running detached session (tmux attach)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     resolved, target = _resolve_target(Path.cwd(), resolved, name)
     code = bg.attach(resolved, target)
     if code != 0:
@@ -149,16 +140,16 @@ def wait(
     timeout: float | None = typer.Option(
         None, "--timeout", metavar="SECONDS", help="Give up after SECONDS (exit 124)."
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Block until a detached run finishes; exit with its exit code.
 
     Non-zero on a failed/killed run; 124 on timeout. This closes the
     launch→monitor loop for non-SLURM hosts in one command (issue #3 #2).
     """
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     resolved, target = _resolve_target(Path.cwd(), resolved, name)
     code = bg.wait(resolved, target, timeout=timeout)
     if code is None:
@@ -170,12 +161,12 @@ def wait(
 
 def stop(
     name: str | None = typer.Argument(None, help="Session name (default: the sole running one)."),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Kill a detached run (tmux kill-session)."""
-    resolved = _resolve(profile, host, remote_dir)
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     resolved, target = _resolve_target(Path.cwd(), resolved, name)
     code = bg.stop(resolved, target)
     if code != 0:

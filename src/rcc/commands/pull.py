@@ -4,8 +4,8 @@ from pathlib import Path
 
 import typer
 
-from rcc.config import find_rcc_dir, resolve_profile
-from rcc.context import merge_cli_overrides
+from rcc.config import find_rcc_dir
+from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.errors import ConfigError
 from rcc.sync import pull as _pull
 
@@ -48,9 +48,9 @@ def pull(
         help="rsync filter-rule file in merge syntax ('+ pat' include, '- pat' exclude, "
         "'P pat' protect), applied before rccignore (repeatable).",
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Pull remote files into the project (or a subpath of it).
 
@@ -62,13 +62,7 @@ def pull(
     if rcc_dir is None:
         raise ConfigError("no .rcc/ found (run 'rcc init')")
     project_dir = rcc_dir.parent
-    overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
-    resolved = resolve_profile(
-        project_dir,
-        profile_name=overrides.profile,
-        host_override=overrides.host,
-        remote_dir_override=overrides.remote_dir,
-    )
+    resolved = resolve_profile_cli(profile, host, remote_dir, start=project_dir)
     if delete and mirror:
         raise typer.BadParameter("use either --delete or --mirror, not both")
     _pull(

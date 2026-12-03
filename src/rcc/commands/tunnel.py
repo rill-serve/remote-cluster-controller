@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from pathlib import Path
 
 import typer
 
-from rcc.config import resolve_profile
-from rcc.context import merge_cli_overrides
+from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.ssh import build_ssh_local_forward_args
 
 
@@ -28,9 +26,9 @@ def tunnel(
         help="Remote host the tunnel terminates at (default: localhost; set to a "
         "compute/head node to reach a service not on the login node).",
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Open a local port-forward to the remote, reusing the SSH ControlMaster.
 
@@ -42,14 +40,7 @@ def tunnel(
     if shutil.which("ssh") is None:
         typer.echo("tunneling requires system ssh.", err=True)
         raise typer.Exit(code=1)
-    overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
-    resolved = resolve_profile(
-        Path.cwd(),
-        profile_name=overrides.profile,
-        host_override=overrides.host,
-        remote_dir_override=overrides.remote_dir,
-        require_remote_dir=False,
-    )
+    resolved = resolve_profile_cli(profile, host, remote_dir, require_remote_dir=False)
 
     rp = remote_port or (resolved.tunnel.remote_port if resolved.tunnel else None)
     if rp is None:

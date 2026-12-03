@@ -8,8 +8,8 @@ from pathlib import Path
 import typer
 
 from rcc import bg, gpu
-from rcc.config import DockerMount, DockerSpec, resolve_profile, validate_gpu_lock
-from rcc.context import merge_cli_overrides
+from rcc.config import DockerMount, DockerSpec, validate_gpu_lock
+from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.errors import RemoteError
 from rcc.ssh import build_docker_invocation, run_remote, run_remote_tee
 
@@ -135,9 +135,9 @@ def run(
         "--docker-network",
         help="Pass --network to docker run, e.g. host.",
     ),
-    profile: str | None = typer.Option(None, "--profile"),
-    host: str | None = typer.Option(None, "--host"),
-    remote_dir: str | None = typer.Option(None, "--remote-dir"),
+    profile: ProfileOpt = None,
+    host: HostOpt = None,
+    remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Run a command on the remote, inside remote_dir.
 
@@ -160,13 +160,7 @@ def run(
         )
     if shell is not None and argv:
         raise typer.BadParameter("-s/--shell cannot be combined with extra positional arguments")
-    overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
-    resolved = resolve_profile(
-        Path.cwd(),
-        profile_name=overrides.profile,
-        host_override=overrides.host,
-        remote_dir_override=overrides.remote_dir,
-    )
+    resolved = resolve_profile_cli(profile, host, remote_dir)
     cli_env = _resolve_env({}, env or [], env_file)
     merged_env = dict(resolved.env)
     merged_env.update(cli_env)
