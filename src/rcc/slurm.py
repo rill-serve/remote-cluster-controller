@@ -20,7 +20,13 @@ from dataclasses import dataclass
 from rcc import slurm_states as states
 from rcc.config import Profile, SlurmSpec
 from rcc.errors import RemoteError
-from rcc.ssh import check_ssh_connection, run_remote, run_remote_capture
+from rcc.ssh import (
+    check_ssh_connection,
+    not_installed_error,
+    raise_for_remote,
+    run_remote,
+    run_remote_capture,
+)
 
 SACCT_FORMAT = "JobID,JobName,Partition,State,Elapsed,ExitCode,Reason,Start,End"
 
@@ -94,6 +100,17 @@ def submit_argv(
 
 def cancel_argv(job_id: str) -> list[str]:
     return ["scancel", job_id]
+
+
+def stream_failure_message(code: int, tool: str, host: str) -> str:
+    """Message for a streamed remote command that failed (its stderr was shown live).
+
+    Streaming verbs cannot use ``raise_for_remote`` (nothing was captured), so
+    the exit code alone carries the classification; 127 still gets the hint.
+    """
+    if code == 127:
+        return f"{tool} does not appear to be installed on {host} (exit 127)"
+    return f"{tool} exited non-zero"
 
 
 # --------------------------------------------------------------------------- #
@@ -188,7 +205,12 @@ def tail_argv(job_id: str, *, follow: bool, filename: str | None) -> list[str]:
 
 
 def ensure_slurm(profile: Profile) -> None:
-    """Raise RemoteError (exit 127) if sbatch is not on the remote PATH."""
+    """Explicit check that ``sbatch`` is on the remote PATH (one round trip).
+
+    The verbs no longer call this before every command; they classify the
+    command's own exit instead (``rcc.ssh.raise_for_remote``). Kept for an
+    explicit "is this a Slurm host?" and for callers that want the hint up front.
+    """
     result = run_remote_capture(profile, ["command", "-v", "sbatch"])
     if result.returncode == 0:
         return
@@ -230,7 +252,6 @@ def submit_result(
     unrecognized) exactly as before, so :func:`submit_with_retry` can learn the
     id without re-parsing what it printed.
     """
-    ensure_slurm(profile)
     argv = submit_argv(
         script,
         extra_env,
@@ -249,6 +270,10 @@ def submit_result(
         return SubmitResult(exit_code=run_remote(profile, argv))
     result = run_remote_capture(profile, argv)
     if result.returncode != 0:
+        check_ssh_connection(profile, result)
+        missing = not_installed_error(profile, result, "Slurm (sbatch)")
+        if missing is not None:
+            raise missing
         sys.stderr.write(result.stderr)
         return SubmitResult(exit_code=result.returncode)
     job_id = parse_job_id(result.stdout)
@@ -298,7 +323,6 @@ def list_jobs(profile: Profile, *, start: bool = False) -> int:
 
 
 def status(profile: Profile, job_id: str) -> int:
-    ensure_slurm(profile)
     return run_remote(profile, sacct_argv(job_id))
 
 
@@ -309,12 +333,10 @@ def tail(profile: Profile, job_id: str, *, follow: bool, filename: str | None) -
 
 
 def cancel(profile: Profile, job_id: str) -> int:
-    ensure_slurm(profile)
     return run_remote(profile, cancel_argv(job_id))
 
 
 def update(profile: Profile, job_id: str, dependency: str) -> int:
-    ensure_slurm(profile)
     return run_remote(
         profile, ["scontrol", "update", f"JobId={job_id}", f"Dependency={dependency}"]
     )
@@ -690,12 +712,16 @@ def _enrich(row: dict[str, str]) -> dict[str, object]:
 
 def _squeue_rows(profile: Profile, *, start: bool = False) -> list[dict[str, str]]:
     result = run_remote_capture(profile, [], script=squeue_script(start=start))
-    check_ssh_connection(profile, result)
     if result.stderr:
-        sys.stderr.write(result.stderr)
-    if result.returncode:
-        command = "squeue --start" if start else "squeue"
-        raise RemoteError(f"{command} exited non-zero", exit_code=result.returncode)
+        sys.stderr.write(result.stderr)  # squeue warnings are not fatal by themselves
+    command = "squeue --start" if start else "squeue"
+    raise_for_remote(  # stderr was passed through above; don't repeat it in the error
+        profile,
+        result,
+        "Slurm (squeue)",
+        default=f"{command} exited non-zero",
+        stderr_in_message=False,
+    )
     columns = _SQUEUE_START_COLUMNS if start else _SQUEUE_COLUMNS
     # Multi-cluster Slurm output may include standalone cluster headings.
     data = "\n".join(
@@ -708,7 +734,6 @@ def _squeue_rows(profile: Profile, *, start: bool = False) -> list[dict[str, str
 
 def list_jobs_json(profile: Profile, *, start: bool = False) -> list[dict[str, object]]:
     """Return the current user's queued/running jobs as structured records."""
-    ensure_slurm(profile)
     rows = _squeue_rows(profile)
     estimates = {}
     if start:
@@ -735,8 +760,9 @@ def status_json(profile: Profile, job_id: str) -> list[dict[str, object]]:
     distinguishes them. Each row with a ``State`` gets an ``ok`` flag and each
     row with an ``ExitCode`` gets parsed ``exit_code``/``signal`` ints.
     """
-    ensure_slurm(profile)
     result = run_remote_capture(profile, sacct_json_argv(job_id))
+    # A failing sacct used to be swallowed as "no rows".
+    raise_for_remote(profile, result, "Slurm (sacct)", default="sacct exited non-zero")
     return [_enrich(r) for r in parse_rows(result.stdout)]
 
 
@@ -841,11 +867,8 @@ def format_partitions(rows: list[PartitionInfo]) -> str:
 
 def partitions(profile: Profile, name: str | None = None) -> list[PartitionInfo]:
     """List partitions (optionally just ``name``) via ``scontrol show partition -o``."""
-    ensure_slurm(profile)
     result = run_remote_capture(profile, partitions_argv(name))
-    if result.returncode != 0:
-        raise RemoteError(
-            result.stderr.strip() or "scontrol show partition exited non-zero",
-            exit_code=result.returncode,
-        )
+    raise_for_remote(
+        profile, result, "Slurm (scontrol)", default="scontrol show partition exited non-zero"
+    )
     return parse_partitions(result.stdout)

@@ -184,7 +184,9 @@ def update(
     resolved = _resolve(profile, host, remote_dir)
     code = slurm.update(resolved, job_id, dependency)
     if code != 0:
-        raise RemoteError("scontrol update exited non-zero", exit_code=code)
+        raise RemoteError(
+            slurm.stream_failure_message(code, "scontrol", resolved.host), exit_code=code
+        )
 
 
 def status(
@@ -207,7 +209,9 @@ def status(
         return
     code = slurm.status(resolved, job_id)
     if code != 0:
-        raise RemoteError("sacct exited non-zero", exit_code=code)
+        raise RemoteError(
+            slurm.stream_failure_message(code, "sacct", resolved.host), exit_code=code
+        )
 
 
 def tail(
@@ -243,7 +247,9 @@ def cancel(
     resolved = _resolve(profile, host, remote_dir)
     code = slurm.cancel(resolved, job_id)
     if code != 0:
-        raise RemoteError("scancel exited non-zero", exit_code=code)
+        raise RemoteError(
+            slurm.stream_failure_message(code, "scancel", resolved.host), exit_code=code
+        )
 
 
 def wait(

@@ -531,9 +531,10 @@ rcc job partitions --json                        # ...as structured records
 
 Notes:
 
-- Slurm commands check for `sbatch` and exit `127` when it is missing. SSH
-  connection failures show the SSH diagnostic. `job tail` reads the log
-  directly.
+- A missing `sbatch`/`tmux`/`python3` on the host is reported as exit `127`
+  with a hint, judged from the command's own exit — no extra `command -v`
+  round trip before each verb. SSH connection failures show the SSH
+  diagnostic. `job tail` reads the log directly.
 - The `job list` table and JSON output contain the same jobs. JSON includes
   `Reason`, `TimeLimit`, `StartTime`, `Dependency`, `Account`, `SubmitTime`,
   and `NumNodes`. `--start` adds start estimates for pending jobs and shows

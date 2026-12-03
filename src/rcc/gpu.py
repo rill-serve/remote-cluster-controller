@@ -9,7 +9,11 @@ from pathlib import Path
 
 from rcc.config import DockerSpec, Profile
 from rcc.errors import RemoteError
-from rcc.ssh import build_docker_invocation, check_ssh_connection, run_remote_capture
+from rcc.ssh import (
+    build_docker_invocation,
+    raise_for_remote,
+    run_remote_capture,
+)
 
 DEFAULT_LOCK = "/tmp/rcc-gpu{N}.lock"
 DEFAULT_IDLE_CHECKS = 3
@@ -81,12 +85,12 @@ def run_argv(
 def list_gpus(profile: Profile, lock: str) -> list[dict]:
     argv = _remote_argv("list", {"lock": lock, "deny_gpus": profile.deny_gpus})
     result = run_remote_capture(profile, argv, cwd="/")
-    check_ssh_connection(profile, result)
-    if result.returncode:
-        raise RemoteError(
-            result.stderr.strip() or f"GPU inventory failed on {profile.host}",
-            exit_code=result.returncode,
-        )
+    raise_for_remote(
+        profile,
+        result,
+        "python3 (the rcc GPU inventory)",
+        default=f"GPU inventory failed on {profile.host}",
+    )
     try:
         return json.loads(result.stdout)
     except ValueError as exc:

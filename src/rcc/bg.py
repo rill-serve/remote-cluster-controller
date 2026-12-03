@@ -25,7 +25,13 @@ from dataclasses import dataclass
 
 from rcc.config import Profile
 from rcc.errors import RemoteError
-from rcc.ssh import check_ssh_connection, quote_remote_dir, run_remote, run_remote_capture
+from rcc.ssh import (
+    check_ssh_connection,
+    not_installed_error,
+    quote_remote_dir,
+    run_remote,
+    run_remote_capture,
+)
 
 SESSION_PREFIX = "rcc-"
 RUN_DIR = ".rcc-runs"  # relative to remote_dir
@@ -175,7 +181,10 @@ def attach_argv(name: str) -> list[str]:
 
 
 def ensure_tmux(profile: Profile) -> None:
-    """Raise RemoteError (exit 127) if tmux is not on the remote PATH."""
+    """Explicit check that ``tmux`` is on the remote PATH (one round trip).
+
+    ``start`` no longer pre-flights; it classifies tmux's own exit instead."""
+
     result = run_remote_capture(profile, ["command", "-v", "tmux"])
     check_ssh_connection(profile, result)
     if result.returncode == 1 and not result.stderr.strip():
@@ -201,13 +210,16 @@ def start(
     cwd: str | None = None,
 ) -> str:
     """Launch a detached run; return the (sanitized) session name."""
-    ensure_tmux(profile)
     if script is not None:
         launch_argv = start_script_argv(profile, name, script, env=env, cwd=cwd)
     else:
         launch_argv = start_argv(profile, name, argv, env=env, cwd=cwd)
     result = run_remote_capture(profile, launch_argv)
     if result.returncode != 0:
+        check_ssh_connection(profile, result)
+        missing = not_installed_error(profile, result, "tmux (needed for detached runs)")
+        if missing is not None:
+            raise missing
         # tmux new-session returns non-zero if the session name is taken or tmux
         # is broken; surface stderr verbatim.
         raise RemoteError(

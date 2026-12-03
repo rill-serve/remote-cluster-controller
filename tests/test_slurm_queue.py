@@ -514,14 +514,11 @@ def test_remote_failures_keep_their_exit_code():
     failed = completed(stderr="boom\n", code=7)
     with (
         patch("rcc.slurm_queue.run_remote_capture", return_value=failed),
-        patch("rcc.slurm_queue.check_ssh_connection"),
-        patch("rcc.slurm.ensure_slurm"),
         pytest.raises(RemoteError) as query_error,
     ):
         slurm_queue._query(profile, "true", "squeue")
     with (
         patch("rcc.slurm_queue.run_remote_capture", return_value=failed),
-        patch("rcc.slurm.ensure_slurm"),
         pytest.raises(RemoteError) as add_error,
     ):
         slurm_queue.add(profile, spec())

@@ -29,7 +29,13 @@ from typing import Any
 from rcc import bg
 from rcc.config import QUEUE_BACKENDS, Profile
 from rcc.errors import RemoteError, UsageError
-from rcc.ssh import check_ssh_connection, quote_remote_dir, run_remote, run_remote_capture
+from rcc.ssh import (
+    check_ssh_connection,
+    quote_remote_dir,
+    raise_for_remote,
+    run_remote,
+    run_remote_capture,
+)
 
 QUEUE_DIR = ".rcc-queue"
 RUN_DIR = bg.RUN_DIR
@@ -77,12 +83,12 @@ def call(profile: Profile, mode: str, options: dict[str, Any]) -> dict[str, Any]
     """Run one queue operation on the remote host and decode its JSON reply."""
     options = {"root": profile.remote_dir, **options}
     result = run_remote_capture(profile, argv(mode, options), cwd="/")
-    check_ssh_connection(profile, result)
-    if result.returncode:
-        raise RemoteError(
-            result.stderr.strip() or f"queue {mode} failed on {profile.host}",
-            exit_code=result.returncode,
-        )
+    raise_for_remote(
+        profile,
+        result,
+        "python3 (the rcc queue dispatcher)",
+        default=f"queue {mode} failed on {profile.host}",
+    )
     payload = (result.stdout or "").strip()
     if not payload:
         return {}
@@ -217,12 +223,12 @@ def ensure_daemon(
         [],
         script=daemon_start_script(profile, slots=slots, idle_timeout=idle_timeout),
     )
-    check_ssh_connection(profile, result)
-    if result.returncode:
-        raise RemoteError(
-            result.stderr.strip() or f"could not start the queue dispatcher on {profile.host}",
-            exit_code=result.returncode,
-        )
+    raise_for_remote(
+        profile,
+        result,
+        "python3 (the rcc queue dispatcher)",
+        default=f"could not start the queue dispatcher on {profile.host}",
+    )
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if daemon_alive(profile) is not None:

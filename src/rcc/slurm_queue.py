@@ -30,8 +30,8 @@ from rcc.config import Profile
 from rcc.errors import RemoteError, UsageError
 from rcc.queue import GPU_TOKEN, RUN_DIR
 from rcc.ssh import (
-    check_ssh_connection,
     quote_remote_dir,
+    raise_for_remote,
     run_remote,
     run_remote_capture,
 )
@@ -61,12 +61,12 @@ def sacct_script(since: str = DEFAULT_LOOKBACK) -> str:
 
 def _query(profile: Profile, script: str, command: str) -> str:
     result = run_remote_capture(profile, [], script=script)
-    check_ssh_connection(profile, result)
-    if result.returncode:
-        raise RemoteError(
-            result.stderr.strip() or f"{command} exited non-zero on {profile.host}",
-            exit_code=result.returncode,
-        )
+    raise_for_remote(
+        profile,
+        result,
+        f"Slurm ({command})",
+        default=f"{command} exited non-zero on {profile.host}",
+    )
     return result.stdout
 
 
@@ -271,16 +271,12 @@ def add(
     profile: Profile, spec: dict[str, object], *, after: list[str] | None = None
 ) -> dict[str, object]:
     """Submit ``spec`` through sbatch; returns ``{id, name, after, backend}``."""
-    slurm.ensure_slurm(profile)
     deps = [resolve_id(profile, ref) for ref in (after or [])]
     argv = add_argv(profile, spec, deps)
     result = run_remote_capture(profile, argv)
-    if result.returncode:
-        raise RemoteError(
-            (result.stderr or result.stdout or "").strip()
-            or f"sbatch exited non-zero on {profile.host}",
-            exit_code=result.returncode,
-        )
+    raise_for_remote(
+        profile, result, "Slurm (sbatch)", default=f"sbatch exited non-zero on {profile.host}"
+    )
     job_id = slurm.parse_job_id(result.stdout)
     if job_id is None:
         raise RemoteError(f"could not read the Slurm job id from sbatch: {result.stdout.strip()!r}")
@@ -294,7 +290,6 @@ def ps(
     profile: Profile, *, all: bool = False, limit: int | None = HISTORY_LIMIT
 ) -> dict[str, object]:
     """Queue view: live Slurm jobs, plus recent sacct history with ``all``."""
-    slurm.ensure_slurm(profile)
     rows = sorted(_collect(profile, all=all, limit=limit), key=_sort_key)
     return {"slots": None, "daemon": None, "backend": "slurm", "jobs": rows}
 
@@ -348,7 +343,6 @@ def _find(profile: Profile, job_id: str) -> dict[str, object] | None:
 
 
 def status(profile: Profile, ref: str | int) -> dict[str, object]:
-    slurm.ensure_slurm(profile)
     job_id = resolve_id(profile, ref)
     row = _find(profile, job_id)
     if row is None:
@@ -452,11 +446,13 @@ def stop(profile: Profile, refs: list[str], *, all: bool = False) -> list[int]:
     if not refs:
         raise RemoteError("pass a Slurm job id or name")
     ids = [resolve_id(profile, ref, live_only=True) for ref in refs]
-    slurm.ensure_slurm(profile)
     for job_id in ids:
         code = slurm.cancel(profile, job_id)
         if code != 0:
-            raise RemoteError(f"scancel {job_id} exited non-zero", exit_code=code)
+            raise RemoteError(
+                f"{slurm.stream_failure_message(code, 'scancel', profile.host)} for job {job_id}",
+                exit_code=code,
+            )
     return [int(job_id) for job_id in ids]
 
 

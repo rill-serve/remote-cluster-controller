@@ -535,6 +535,50 @@ def check_ssh_connection(profile: Profile, result: subprocess.CompletedProcess[s
         raise RemoteError(message, exit_code=result.returncode)
 
 
+def not_installed_error(
+    profile: Profile, result: subprocess.CompletedProcess[str], what: str
+) -> RemoteError | None:
+    """The exit-127 hint if the remote shell could not find ``what``, else None.
+
+    127 is the shell's own "command not found" status, so it is the signal that
+    sbatch/tmux/python3 is not installed on ``profile.host``. This replaces the
+    ``command -v <tool>`` pre-flight that used to cost a round trip before
+    every command.
+    """
+    if result.returncode != 127:
+        return None
+    stderr = (result.stderr or "").strip()
+    detail = f" ({stderr})" if stderr else ""
+    return RemoteError(
+        f"{what} does not appear to be installed on {profile.host}{detail}", exit_code=127
+    )
+
+
+def raise_for_remote(
+    profile: Profile,
+    result: subprocess.CompletedProcess[str],
+    what: str,
+    *,
+    default: str,
+    stderr_in_message: bool = True,
+) -> None:
+    """Turn a failed captured remote call into the right RemoteError (or return if it
+    succeeded): SSH-level failures keep :func:`check_ssh_connection`'s diagnostics,
+    exit 127 gets the not-installed hint, anything else is the remote's own exit
+    code with its stderr (``default`` when stderr is empty). Callers that already
+    pass the stderr through to the user pass ``stderr_in_message=False`` so the
+    text is not repeated in the error."""
+    if result.returncode == 0:
+        return
+    check_ssh_connection(profile, result)
+    missing = not_installed_error(profile, result, what)
+    if missing is not None:
+        raise missing
+    if stderr_in_message:
+        default = (result.stderr or "").strip() or default
+    raise RemoteError(default, exit_code=result.returncode)
+
+
 def mux_exit(profile: Profile) -> None:
     if not _primary_available():
         raise MissingDependencyError("ControlMaster not available without system ssh")
