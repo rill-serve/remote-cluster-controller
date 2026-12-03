@@ -120,6 +120,17 @@ class FakeRemote:
 
 @pytest.fixture
 def fake_remote(monkeypatch: pytest.MonkeyPatch) -> FakeRemote:
+    """The SSH transport, scripted. Use this in new tests:
+
+        fake_remote.reply(stdout="Submitted batch job 7\\n")      # one FIFO reply
+        fake_remote.replies(cp1, cp2)                               # several
+        ...                                                         # call the code
+        fake_remote.argv() / .last.tty / len(fake_remote)           # assert on calls
+
+    Older tests still use ``patch("rcc.ssh.run_remote_capture", ...)``; that is the
+    same single seam (every module calls through ``rcc.ssh``), so both styles
+    intercept everything -- migrate them to this fixture when you touch them.
+    """
     fake = FakeRemote()
     monkeypatch.setattr("rcc.ssh.run_remote", fake.run)
     monkeypatch.setattr("rcc.ssh.run_remote_capture", fake.capture)

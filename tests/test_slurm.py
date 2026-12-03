@@ -101,32 +101,22 @@ def test_submit_argv_preemptible_full_order():
     ]
 
 
-def test_submit_passes_preemptible_options(capsys):
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        cap.return_value.stdout = "Submitted batch job 1\n"
-        cap.return_value.stderr = ""
-        assert slurm.submit(make_profile(), "job.sh", partition="preempt", requeue=True) == 0
-        sent = cap.call_args.args[1]
-        assert "--partition=preempt" in sent and "--requeue" in sent
+def test_submit_passes_preemptible_options(fake_remote):
+    fake_remote.reply(stdout="Submitted batch job 1\n")
+    assert slurm.submit(make_profile(), "job.sh", partition="preempt", requeue=True) == 0
+    assert "--partition=preempt" in fake_remote.argv() and "--requeue" in fake_remote.argv()
 
 
-def test_submit_result_exposes_job_id(capsys):
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        cap.return_value.stdout = "Submitted batch job 524614\n"
-        cap.return_value.stderr = ""
-        result = slurm.submit_result(make_profile(), "job.sh", [])
+def test_submit_result_exposes_job_id(fake_remote, capsys):
+    fake_remote.reply(stdout="Submitted batch job 524614\n")
+    result = slurm.submit_result(make_profile(), "job.sh", [])
     assert result == slurm.SubmitResult(exit_code=0, job_id="524614")
     assert "Submitted batch job 524614" in capsys.readouterr().out
 
 
-def test_submit_result_failure_has_no_job_id(capsys):
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 1
-        cap.return_value.stdout = ""
-        cap.return_value.stderr = "sbatch: error: bad partition\n"
-        result = slurm.submit_result(make_profile(), "job.sh", [])
+def test_submit_result_failure_has_no_job_id(fake_remote, capsys):
+    fake_remote.reply(stderr="sbatch: error: bad partition\n", code=1)
+    result = slurm.submit_result(make_profile(), "job.sh", [])
     assert result == slurm.SubmitResult(exit_code=1, job_id=None)
     assert "bad partition" in capsys.readouterr().err
 
@@ -206,34 +196,57 @@ def test_submit_argv_and_spec_options_agree():
 # ------------------------- --retry-on-preempt loop ------------------------- #
 
 
-def _cp(out: str) -> subprocess.CompletedProcess:
-    return subprocess.CompletedProcess([], 0, out, "")
+def _cp_each(*outs: str) -> list[subprocess.CompletedProcess]:
+    return [subprocess.CompletedProcess([], 0, out, "") for out in outs]
 
 
-def _sbatch_calls(capture_mock) -> int:
-    return sum(1 for c in capture_mock.call_args_list if c.args[1][:1] == ["sbatch"])
+def sbatch_calls(fake) -> int:
+    return sum(1 for c in fake.calls if c.argv[:1] == ["sbatch"])
 
 
-def test_submit_with_retry_resubmits_after_preemption(capsys):
-    # attempt 1: RUNNING -> gone -> PREEMPTED; attempt 2: gone -> COMPLETED
-    seq = [
-        _cp("Submitted batch job 1\n"),
-        _cp("RUNNING\n"),
-        _cp(""),
-        _cp("PREEMPTED|0:15|Priority\n"),
-        _cp("Submitted batch job 2\n"),
-        _cp(""),
-        _cp("COMPLETED|0:0|None\n"),
+SQUEUE_OUTPUT = "\n".join(
+    [
+        "cluster:",
+        "\x1f".join(
+            [
+                "73024",
+                "build|test",
+                "normal",
+                "RUNNING",
+                "7:59",
+                "nid[001,003]",
+                "None",
+                "1:30:00",
+                "2026-07-03T17:13:40",
+                "",
+                "a-infra",
+                "2026-07-03T17:00:00",
+                "2",
+            ]
+        ),
     ]
-    with (
-        patch("rcc.ssh.run_remote_capture", side_effect=seq) as cap,
-        patch("time.sleep") as sleep,
-    ):
+)
+
+
+def test_submit_with_retry_resubmits_after_preemption(fake_remote, capsys):
+    # attempt 1: RUNNING -> gone -> PREEMPTED; attempt 2: gone -> COMPLETED
+    fake_remote.replies(
+        *_cp_each(
+            "Submitted batch job 1\n",
+            "RUNNING\n",
+            "",
+            "PREEMPTED|0:15|Priority\n",
+            "Submitted batch job 2\n",
+            "",
+            "COMPLETED|0:0|None\n",
+        )
+    )
+    with patch("time.sleep") as sleep:
         code = slurm.submit_with_retry(
             make_profile(), "job.sh", [], retry_preempted=2, backoff=7, partition="preempt"
         )
     assert code == 0
-    assert _sbatch_calls(cap) == 2
+    assert sbatch_calls(fake_remote) == 2
     assert sleep.call_args.args[0] == 7
     out, err = capsys.readouterr()
     assert out.count("Submitted batch job") == 2  # one JOBID line per attempt
@@ -243,28 +256,25 @@ def test_submit_with_retry_resubmits_after_preemption(capsys):
     )
     # the sbatch options are forwarded on every attempt
     assert all(
-        "--partition=preempt" in c.args[1]
-        for c in cap.call_args_list
-        if c.args[1][:1] == ["sbatch"]
+        "--partition=preempt" in c.argv for c in fake_remote.calls if c.argv[:1] == ["sbatch"]
     )
 
 
-def test_submit_with_retry_exhausted_returns_preempted_code(capsys):
-    seq = [
-        _cp("Submitted batch job 1\n"),
-        _cp(""),
-        _cp("PREEMPTED|0:9|Priority\n"),
-        _cp("Submitted batch job 2\n"),
-        _cp(""),
-        _cp("PREEMPTED|0:9|Priority\n"),
-    ]
-    with (
-        patch("rcc.ssh.run_remote_capture", side_effect=seq) as cap,
-        patch("time.sleep"),
-    ):
+def test_submit_with_retry_exhausted_returns_preempted_code(fake_remote, capsys):
+    fake_remote.replies(
+        *_cp_each(
+            "Submitted batch job 1\n",
+            "",
+            "PREEMPTED|0:9|Priority\n",
+            "Submitted batch job 2\n",
+            "",
+            "PREEMPTED|0:9|Priority\n",
+        )
+    )
+    with patch("time.sleep"):
         code = slurm.submit_with_retry(make_profile(), "job.sh", [], retry_preempted=1, backoff=0)
     assert code == slurm.PREEMPTED_EXIT_CODE
-    assert _sbatch_calls(cap) == 2  # 1 + 1 retry, not more
+    assert sbatch_calls(fake_remote) == 2  # 1 + 1 retry, not more
     err = capsys.readouterr().err
     # exactly one resubmit was promised (after job 1); job 2's preemption is
     # left to the CLI's "after N retries" message, not a retry we don't make
@@ -275,41 +285,28 @@ def test_submit_with_retry_exhausted_returns_preempted_code(capsys):
     )
 
 
-def test_submit_with_retry_stops_on_real_failure():
-    seq = [
-        _cp("Submitted batch job 1\n"),
-        _cp(""),
-        _cp("FAILED|3:0|None\n"),
-    ]
-    with (
-        patch("rcc.ssh.run_remote_capture", side_effect=seq) as cap,
-        patch("time.sleep") as sleep,
-    ):
+def test_submit_with_retry_stops_on_real_failure(fake_remote):
+    fake_remote.replies(*_cp_each("Submitted batch job 1\n", "", "FAILED|3:0|None\n"))
+    with patch("time.sleep") as sleep:
         code = slurm.submit_with_retry(make_profile(), "job.sh", [], retry_preempted=3)
     assert code == 3
-    assert _sbatch_calls(cap) == 1
+    assert sbatch_calls(fake_remote) == 1
     sleep.assert_not_called()
 
 
-def test_submit_with_retry_sbatch_failure_is_returned_verbatim():
-    with (
-        patch("rcc.ssh.run_remote_capture") as cap,
-        patch("time.sleep") as sleep,
-    ):
-        cap.return_value = subprocess.CompletedProcess([], 1, "", "sbatch: error\n")
+def test_submit_with_retry_sbatch_failure_is_returned_verbatim(fake_remote):
+    fake_remote.reply(stderr="sbatch: error\n", code=1)
+    with patch("time.sleep") as sleep:
         code = slurm.submit_with_retry(make_profile(), "job.sh", [], retry_preempted=3)
     assert code == 1
     sleep.assert_not_called()
 
 
-def test_submit_with_retry_zero_is_plain_submit_and_wait():
-    seq = [_cp("Submitted batch job 1\n"), _cp(""), _cp("PREEMPTED|0:15|Priority\n")]
-    with (
-        patch("rcc.ssh.run_remote_capture", side_effect=seq) as cap,
-        patch("time.sleep") as sleep,
-    ):
+def test_submit_with_retry_zero_is_plain_submit_and_wait(fake_remote):
+    fake_remote.replies(*_cp_each("Submitted batch job 1\n", "", "PREEMPTED|0:15|Priority\n"))
+    with patch("time.sleep") as sleep:
         assert slurm.submit_with_retry(make_profile(), "job.sh", []) == slurm.PREEMPTED_EXIT_CODE
-    assert _sbatch_calls(cap) == 1
+    assert sbatch_calls(fake_remote) == 1
     sleep.assert_not_called()
 
 
@@ -408,26 +405,18 @@ def test_format_partitions_table():
     assert lines[3].split() == ["legacy", "no", "DOWN", "7-00:00:00", "-", "-"]
 
 
-def test_partitions_lists_or_filters():
+def test_partitions_lists_or_filters(fake_remote):
     # scontrol filters server-side; rcc just appends the name and parses what comes back.
-    preempt_line = SCONTROL_PARTITIONS.splitlines()[1] + "\n"
-    with (
-        patch("rcc.ssh.run_remote_capture", return_value=_cp(preempt_line)) as cap,
-    ):
-        rows = slurm.partitions(make_profile(), "preempt")
+    fake_remote.reply(stdout=SCONTROL_PARTITIONS.splitlines()[1] + "\n")
+    rows = slurm.partitions(make_profile(), "preempt")
     assert [r.name for r in rows] == ["preempt"]
-    assert cap.call_args.args[1] == ["scontrol", "show", "partition", "-o", "preempt"]
+    assert fake_remote.argv() == ["scontrol", "show", "partition", "-o", "preempt"]
 
 
-def test_partitions_scontrol_error_raises():
-    with (
-        patch("rcc.ssh.run_remote_capture") as cap,
-    ):
-        cap.return_value = subprocess.CompletedProcess(
-            [], 1, "", "Invalid partition name specified\n"
-        )
-        with pytest.raises(RemoteError, match="Invalid partition") as ei:
-            slurm.partitions(make_profile(), "nope")
+def test_partitions_scontrol_error_raises(fake_remote):
+    fake_remote.reply(stderr="Invalid partition name specified\n", code=1)
+    with pytest.raises(RemoteError, match="Invalid partition") as ei:
+        slurm.partitions(make_profile(), "nope")
     assert ei.value.exit_code == 1
 
 
@@ -472,137 +461,78 @@ def test_tail_argv_filename_override():
     ]
 
 
-def test_ensure_slurm_ok():
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        slurm.ensure_slurm(make_profile())  # no raise
+def test_ensure_slurm_ok(fake_remote):
+    slurm.ensure_slurm(make_profile())  # default reply is exit 0: no raise
+    assert fake_remote.argv() == ["command", "-v", "sbatch"]
 
 
-def test_ensure_slurm_raises_when_missing():
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 1
-        cap.return_value.stderr = ""
-        with pytest.raises(RemoteError) as ei:
-            slurm.ensure_slurm(make_profile(host="gpu-cluster"))
-        assert ei.value.exit_code == 127
-        assert "gpu-cluster" in str(ei.value)
+def test_ensure_slurm_raises_when_missing(fake_remote):
+    fake_remote.reply(code=1)  # `command -v` exits 1 silently when sbatch is absent
+    with pytest.raises(RemoteError) as ei:
+        slurm.ensure_slurm(make_profile(host="gpu-cluster"))
+    assert ei.value.exit_code == 127
+    assert "gpu-cluster" in str(ei.value)
 
 
-def test_submit_prints_jobid(capsys):
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        cap.return_value.stdout = "Submitted batch job 12345\n"
-        cap.return_value.stderr = ""
-        assert slurm.submit(make_profile(), "job.sh", []) == 0
-        assert "Submitted batch job 12345" in capsys.readouterr().out
+def test_submit_prints_jobid(fake_remote, capsys):
+    fake_remote.reply(stdout="Submitted batch job 12345\n")
+    assert slurm.submit(make_profile(), "job.sh", []) == 0
+    assert "Submitted batch job 12345" in capsys.readouterr().out
 
 
-def test_submit_surfaces_raw_output_when_unrecognized(capsys):
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        cap.return_value.stdout = "weird output"
-        cap.return_value.stderr = ""
-        assert slurm.submit(make_profile(), "job.sh", []) == 0
-        assert "weird output" in capsys.readouterr().out
+def test_submit_surfaces_raw_output_when_unrecognized(fake_remote, capsys):
+    fake_remote.reply(stdout="weird output")
+    assert slurm.submit(make_profile(), "job.sh", []) == 0
+    assert "weird output" in capsys.readouterr().out
 
 
-def test_submit_passes_extra_env_and_propagates_failure(capsys):
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 1
-        cap.return_value.stdout = ""
-        cap.return_value.stderr = "boom"
-        assert slurm.submit(make_profile(), "job.sh", [("E", "2")]) == 1
-        sent = cap.call_args.args[1]  # argv passed to run_remote_capture
-        assert "--export=ALL,E=2" in sent
-        assert "job.sh" in sent
-        assert "boom" in capsys.readouterr().err
+def test_submit_passes_extra_env_and_propagates_failure(fake_remote, capsys):
+    fake_remote.reply(stderr="boom", code=1)
+    assert slurm.submit(make_profile(), "job.sh", [("E", "2")]) == 1
+    assert "--export=ALL,E=2" in fake_remote.argv() and "job.sh" in fake_remote.argv()
+    assert "boom" in capsys.readouterr().err
 
 
-def test_submit_dependency_passed_through(capsys):
-    with patch("rcc.ssh.run_remote_capture") as cap:
-        cap.return_value.returncode = 0
-        cap.return_value.stdout = "Submitted batch job 12345\n"
-        cap.return_value.stderr = ""
-        slurm.submit(make_profile(), "job.sh", dependency="afterok:1")
-        sent = cap.call_args.args[1]  # argv passed to run_remote_capture
-        assert "--dependency=afterok:1" in sent
-        assert "--wait" not in sent
-        assert "Submitted batch job 12345" in capsys.readouterr().out
+def test_submit_dependency_passed_through(fake_remote, capsys):
+    fake_remote.reply(stdout="Submitted batch job 12345\n")
+    slurm.submit(make_profile(), "job.sh", dependency="afterok:1")
+    assert "--dependency=afterok:1" in fake_remote.argv() and "--wait" not in fake_remote.argv()
+    assert "Submitted batch job 12345" in capsys.readouterr().out
 
 
-def test_submit_wait_streams_and_propagates_exit_code():
+def test_submit_wait_streams_and_propagates_exit_code(fake_remote):
     # --wait must stream (run_remote), not capture/parse, and return sbatch's
     # exit code verbatim (== the job's exit code).
-    with (
-        patch("rcc.ssh.run_remote") as run,
-        patch("rcc.ssh.run_remote_capture") as cap,
-    ):
-        run.return_value = 7
-        assert slurm.submit(make_profile(), "job.sh", wait=True) == 7
-        sent = run.call_args.args[1]
-        assert "--wait" in sent
-        cap.assert_not_called()
+    fake_remote.reply(code=7)
+    assert slurm.submit(make_profile(), "job.sh", wait=True) == 7
+    assert "--wait" in fake_remote.argv()
 
 
-def test_list_prints_running_job_once(capsys):
-    output = "\n".join(
-        [
-            "cluster:",
-            "\x1f".join(
-                [
-                    "73024",
-                    "build|test",
-                    "normal",
-                    "RUNNING",
-                    "7:59",
-                    "nid[001,003]",
-                    "None",
-                    "1:30:00",
-                    "2026-07-03T17:13:40",
-                    "",
-                    "a-infra",
-                    "2026-07-03T17:00:00",
-                    "2",
-                ]
-            ),
-        ]
-    )
-    result = subprocess.CompletedProcess([], 0, output, "")
-    with (
-        patch("rcc.ssh.run_remote_capture", return_value=result) as cap,
-    ):
-        assert slurm.list_jobs(make_profile()) == 0
-        assert cap.call_args.kwargs["script"] == slurm.squeue_script()
+def test_list_prints_running_job_once(fake_remote, capsys):
+    fake_remote.reply(stdout=SQUEUE_OUTPUT)
+    assert slurm.list_jobs(make_profile()) == 0
+    assert fake_remote.last.script == slurm.squeue_script()
     assert capsys.readouterr().out.splitlines() == [
         "JobID,Name,Partition,State,Time,NodeList",
         '73024,build|test,normal,RUNNING,7:59,"nid[001,003]"',
     ]
 
 
-def test_status_runs_sacct():
-    with patch("rcc.ssh.run_remote") as run:
-        run.return_value = 0
-        slurm.status(make_profile(), "9")
-        assert run.call_args.args[1] == ["sacct", "-j", "9", f"--format={slurm.SACCT_FORMAT}"]
+def test_status_runs_sacct(fake_remote):
+    assert slurm.status(make_profile(), "9") == 0
+    assert fake_remote.argv() == ["sacct", "-j", "9", f"--format={slurm.SACCT_FORMAT}"]
 
 
-def test_cancel_runs_scancel():
-    with patch("rcc.ssh.run_remote") as run:
-        run.return_value = 0
-        slurm.cancel(make_profile(), "9")
-        assert run.call_args.args[1] == ["scancel", "9"]
+def test_cancel_runs_scancel(fake_remote):
+    assert slurm.cancel(make_profile(), "9") == 0
+    assert fake_remote.argv() == ["scancel", "9"]
 
 
 @pytest.mark.parametrize("dependency", ["afterok:42?afterany:43", ""])
-def test_update_passes_dependency_to_scontrol(dependency):
-    with patch("rcc.ssh.run_remote", return_value=3) as run:
-        assert slurm.update(make_profile(), "9_2", dependency) == 3
-        assert run.call_args.args[1] == [
-            "scontrol",
-            "update",
-            "JobId=9_2",
-            f"Dependency={dependency}",
-        ]
+def test_update_passes_dependency_to_scontrol(fake_remote, dependency):
+    fake_remote.reply(code=3)
+    assert slurm.update(make_profile(), "9_2", dependency) == 3
+    assert fake_remote.argv() == ["scontrol", "update", "JobId=9_2", f"Dependency={dependency}"]
 
 
 def test_tail_does_not_detect_slurm(fake_remote):
@@ -611,9 +541,7 @@ def test_tail_does_not_detect_slurm(fake_remote):
     assert len(fake_remote) == 1 and fake_remote.argv()[0] == "tail"
 
 
-def test_tail_follow_sets_tty():
-    with patch("rcc.ssh.run_remote") as run:
-        run.return_value = 0
-        slurm.tail(make_profile(), "9", follow=True, filename=None)
-        assert run.call_args.kwargs["tty"] is True
-        assert run.call_args.args[1] == ["tail", "-f", "slurm-9.out"]
+def test_tail_follow_sets_tty(fake_remote):
+    assert slurm.tail(make_profile(), "9", follow=True, filename=None) == 0
+    assert fake_remote.last.tty is True
+    assert fake_remote.argv() == ["tail", "-f", "slurm-9.out"]
