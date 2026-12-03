@@ -1,17 +1,14 @@
 from __future__ import annotations
 
-import dataclasses
-import json
-import math
 from pathlib import Path
 
 import typer
 
 from rcc import bg, gpu
-from rcc.config import DockerMount, DockerSpec, validate_gpu_lock
 from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.errors import RemoteError
-from rcc.ssh import build_docker_invocation, run_remote, run_remote_tee
+from rcc.runplan import DETACH, TEE, RunOptions, RunPlan, plan_run, write_result_json
+from rcc.ssh import run_remote, run_remote_tee
 
 
 def run(
@@ -153,306 +150,78 @@ def run(
     tees output to the TTY while writing a structured result, so a wrapper gets
     live output *and* the captured text (issue #2 P1).
     """
-    argv = list(ctx.args)
-    if shell is None and not argv:
-        raise typer.BadParameter(
-            "missing remote command (use -- to separate, or -s for a shell snippet)"
-        )
-    if shell is not None and argv:
-        raise typer.BadParameter("-s/--shell cannot be combined with extra positional arguments")
-    resolved = resolve_profile_cli(profile, host, remote_dir)
-    cli_env = _resolve_env({}, env or [], env_file)
-    merged_env = dict(resolved.env)
-    merged_env.update(cli_env)
-    docker_target = _resolve_docker_target(
-        resolved.docker,
-        enabled=docker,
-        image=docker_image,
-        container=docker_container,
-        workdir=docker_workdir,
-        mounts=docker_mount or [],
-        inherited_env=resolved.env,
-        cli_env=cli_env,
-        docker_env_flags=docker_env or [],
-        gpus=docker_gpus,
-        shm_size=docker_shm_size,
-        network=docker_network,
-    )
-
-    if detach and tty:
-        raise typer.BadParameter("--tty is meaningless with --detach (the session has its own pty)")
-    session_name = (name or _auto_name(shell, argv)) if detach else None
-    if gpus is not None:
-        if docker_gpus is not None:
-            raise typer.BadParameter("--gpus and --docker-gpus are mutually exclusive")
-        try:
-            indices = gpu.parse_indices(gpus)
-            lock = gpu_lock if gpu_lock is not None else resolved.gpu_lock or gpu.DEFAULT_LOCK
-            validate_gpu_lock(lock)
-            gpu_session = bg.sanitize(session_name) if session_name is not None else None
-        except ValueError as exc:
-            raise typer.BadParameter(str(exc)) from exc
-        if wait_idle_gpus and not math.isfinite(idle_interval):
-            raise typer.BadParameter("--idle-interval must be finite")
-        denied = sorted(set(indices).intersection(resolved.deny_gpus))
-        if denied:
-            raise typer.BadParameter(f"profile denies GPU indices: {', '.join(map(str, denied))}")
-        if docker_target is not None:
-            if docker_target.container:
-                raise typer.BadParameter("--gpus requires a Docker image when using Docker")
-            _validate_managed_docker_args(docker_target.args)
-            docker_target = dataclasses.replace(docker_target, gpus=gpu.docker_devices(indices))
-        remote_argv = gpu.run_argv(
-            resolved,
-            argv,
-            script=shell,
-            work_dir=bg.resolve_cwd(resolved.remote_dir, cwd)
-            if detach
-            else cwd or resolved.remote_dir,
-            docker=docker_target,
-            tty=tty and result_json is None,
-            session=gpu_session,
-            indices=indices,
-            lock=lock,
-            idle_checks=idle_checks if wait_idle_gpus else 0,
+    plan = plan_run(
+        resolve_profile_cli(profile, host, remote_dir),
+        RunOptions(
+            argv=list(ctx.args),
+            shell=shell,
+            env=env or [],
+            env_file=env_file,
+            cwd=cwd,
+            tty=tty,
+            detach=detach,
+            name=name,
+            result_json=result_json,
+            docker=docker,
+            docker_image=docker_image,
+            docker_container=docker_container,
+            docker_workdir=docker_workdir,
+            docker_mount=docker_mount or [],
+            docker_env=docker_env or [],
+            docker_gpus=docker_gpus,
+            docker_shm_size=docker_shm_size,
+            docker_network=docker_network,
+            gpus=gpus,
+            gpu_lock=gpu_lock,
+            wait_idle_gpus=wait_idle_gpus,
+            idle_checks=idle_checks,
             idle_interval=idle_interval,
             idle_memory_mib=idle_memory_mib,
-        )
-        remote_script, docker_target = None, None
-    else:
-        if wait_idle_gpus or gpu_lock is not None:
-            raise typer.BadParameter("--wait-idle-gpus and --gpu-lock require --gpus")
-        if resolved.deny_gpus and (detach or docker_target is not None):
-            raise typer.BadParameter("this profile reserves GPU indices; select GPUs with --gpus")
-        remote_argv, remote_script = argv, shell
-        if detach and docker_target is not None:
-            # tmux wraps the same `docker run` the foreground path executes; the
-            # container's output lands in the .rcc-runs log like any detached run.
-            remote_argv = []
-            remote_script = build_docker_invocation(
-                resolved.remote_dir,
-                bg.resolve_cwd(resolved.remote_dir, cwd),
-                docker_target,
-                argv,
-                script=shell,
-                tty=False,
-            )
+        ),
+    )
+    execute(plan)
 
-    if session_name is not None:
-        try:
-            final = bg.start(
-                resolved,
-                session_name,
-                remote_argv,
-                script=remote_script,
-                env=merged_env or None,
-                cwd=cwd,
-            )
-        except ValueError as exc:  # bad name
-            raise typer.BadParameter(str(exc)) from exc
+
+def execute(plan: RunPlan) -> None:
+    """Run a validated plan: tmux session, tee'd capture, or plain streaming."""
+    profile = plan.profile
+    if plan.mode == DETACH:
+        final = bg.start(
+            profile,
+            plan.session,
+            plan.argv,
+            script=plan.script,
+            env=plan.env,
+            cwd=plan.cwd,
+        )
         typer.echo(
-            f"Launched detached run {final!r} on {resolved.host}. "
-            f"Logs: {bg.log_path(resolved, final)}. Try: rcc bg logs {final} -f"
+            f"Launched detached run {final!r} on {profile.host}. "
+            f"Logs: {bg.log_path(profile, final)}. Try: rcc bg logs {final} -f"
         )
         return
-
-    if result_json is not None:
+    if plan.mode == TEE:
         completed = run_remote_tee(
-            resolved,
-            remote_argv,
-            script=remote_script,
-            env=merged_env or None,
-            cwd=cwd,
-            docker=docker_target,
+            profile,
+            plan.argv,
+            script=plan.script,
+            env=plan.env,
+            cwd=plan.cwd,
+            docker=plan.docker,
         )
-        _write_result_json(result_json, completed, shell=shell, argv=argv)
+        write_result_json(
+            plan.options.result_json, completed, shell=plan.options.shell, argv=plan.options.argv
+        )
         if completed.returncode != 0:
             raise RemoteError("remote command exited non-zero", exit_code=completed.returncode)
         return
-
     code = run_remote(
-        resolved,
-        remote_argv,
-        script=remote_script,
-        tty=tty,
-        env=merged_env or None,
-        cwd=cwd,
-        docker=docker_target,
+        profile,
+        plan.argv,
+        script=plan.script,
+        tty=plan.tty,
+        env=plan.env,
+        cwd=plan.cwd,
+        docker=plan.docker,
     )
     if code != 0:
         raise RemoteError("remote command exited non-zero", exit_code=code)
-
-
-def _validate_managed_docker_args(args: list[str]) -> None:
-    reserved = {
-        "-d",
-        "--detach",
-        "--gpus",
-        "--device",
-        "--device-cgroup-rule",
-        "--privileged",
-        "--restart",
-    }
-    for arg in args:
-        if arg.split("=", 1)[0] in reserved:
-            raise typer.BadParameter(f"docker.args cannot set {arg!r} on GPU-managed runs")
-
-
-def _auto_name(shell: str | None, argv: list[str]) -> str:
-    """Generate a readable session name from the command (timestamp-suffixed)."""
-    import time
-
-    base = shell or (argv[0] if argv else "run")
-    # Keep it tmux-safe and short.
-    import re
-
-    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", base.split()[0])[:24].strip("-") or "run"
-    return f"{slug}-{int(time.time())}"
-
-
-def _write_result_json(path: Path, completed, *, shell: str | None, argv: list[str]) -> None:
-    payload = {
-        "returncode": completed.returncode,
-        "stdout": completed.stdout,
-        "stderr": completed.stderr,
-        "command": shell if shell is not None else argv,
-    }
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True))
-
-
-def _resolve_env(
-    profile_env: dict[str, str],
-    env_flags: list[str],
-    env_file: Path | None,
-) -> dict[str, str]:
-    merged: dict[str, str] = dict(profile_env)
-    if env_file is not None:
-        for key, value in _parse_env_file(env_file):
-            merged[key] = value
-    for item in env_flags:
-        key, value = _split_env(item)
-        merged[key] = value
-    return merged
-
-
-def _split_env(item: str) -> tuple[str, str]:
-    if "=" not in item:
-        raise typer.BadParameter(f"--env expects KEY=VAL, got {item!r}")
-    key, value = item.split("=", 1)
-    if not key:
-        raise typer.BadParameter(f"--env key is empty in {item!r}")
-    return key, value
-
-
-def _parse_env_file(path: Path) -> list[tuple[str, str]]:
-    pairs: list[tuple[str, str]] = []
-    for lineno, raw in enumerate(path.read_text().splitlines(), start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].lstrip()
-        if "=" not in line:
-            raise typer.BadParameter(f"{path}:{lineno}: expected KEY=VAL")
-        key, value = line.split("=", 1)
-        key = key.strip()
-        if not key:
-            raise typer.BadParameter(f"{path}:{lineno}: empty key")
-        # Strip one layer of matching surrounding quotes, if present.
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        pairs.append((key, value))
-    return pairs
-
-
-def _resolve_docker_target(
-    profile_docker: DockerSpec | None,
-    *,
-    enabled: bool,
-    image: str | None,
-    container: str | None,
-    workdir: str | None,
-    mounts: list[str],
-    inherited_env: dict[str, str],
-    cli_env: dict[str, str],
-    docker_env_flags: list[str],
-    gpus: str | None,
-    shm_size: str | None,
-    network: str | None,
-) -> DockerSpec | None:
-    if image and container:
-        raise typer.BadParameter("--docker-image and --docker-container are mutually exclusive")
-
-    has_cli_override = any(
-        [
-            image,
-            container,
-            workdir,
-            mounts,
-            docker_env_flags,
-            gpus,
-            shm_size,
-            network,
-        ]
-    )
-    if not enabled and not has_cli_override:
-        return None
-
-    base = profile_docker or DockerSpec()
-    parsed_mounts = [_parse_docker_mount_flag(item) for item in mounts]
-    container_env = dict(inherited_env)
-    container_env.update(base.env)
-    container_env.update(cli_env)
-    for item in docker_env_flags:
-        key, value = _split_env(item)
-        container_env[key] = value
-
-    final_image = image if image is not None else base.image
-    final_container = container if container is not None else base.container
-    final_mounts = [*base.mounts, *parsed_mounts]
-    final_gpus = gpus if gpus is not None else base.gpus
-    final_shm_size = shm_size if shm_size is not None else base.shm_size
-    final_network = network if network is not None else base.network
-
-    if image is not None:
-        final_container = None
-    if container is not None:
-        final_image = None
-        if profile_docker is not None and profile_docker.image:
-            final_mounts = parsed_mounts
-            final_gpus = gpus
-            final_shm_size = shm_size
-            final_network = network
-
-    if final_image and final_container:
-        raise typer.BadParameter("docker image and container are mutually exclusive")
-    if final_image is None and final_container is None:
-        raise typer.BadParameter(
-            "--docker requires [docker].image/[docker].container, "
-            "--docker-image, or --docker-container"
-        )
-
-    return dataclasses.replace(
-        base,
-        image=final_image,
-        container=final_container,
-        workdir=workdir or base.workdir,
-        mounts=final_mounts,
-        env=container_env,
-        gpus=final_gpus,
-        shm_size=final_shm_size,
-        network=final_network,
-    )
-
-
-def _parse_docker_mount_flag(raw: str) -> DockerMount:
-    parts = raw.split(":")
-    if len(parts) not in {2, 3}:
-        raise typer.BadParameter(f"--docker-mount expects SRC:DST[:ro|rw], got {raw!r}")
-    source, target = parts[0], parts[1]
-    if not source or not target:
-        raise typer.BadParameter(f"--docker-mount expects non-empty SRC and DST, got {raw!r}")
-    mode = parts[2] if len(parts) == 3 else "rw"
-    if mode not in {"ro", "rw"}:
-        raise typer.BadParameter(f"--docker-mount mode must be 'ro' or 'rw', got {mode!r}")
-    return DockerMount(source=source, target=target, mode=mode)

@@ -22,11 +22,11 @@ from pathlib import Path
 import typer
 
 from rcc import bg, gpu, queue, slurm_queue
-from rcc.commands.run import _auto_name, _resolve_docker_target, _resolve_env
 from rcc.config import Profile, validate_gpu_lock
 from rcc.context import HostOpt, ProfileOpt, RemoteDirOpt, resolve_profile_cli
 from rcc.errors import RemoteError
 from rcc.ssh import build_docker_argv, run_remote
+from rcc.runplan import auto_name, resolve_docker_target, resolve_env
 
 
 def _backend_option(help_text: str | None = None) -> typer.Option:
@@ -114,10 +114,10 @@ def add(
         raise typer.BadParameter("-s/--shell cannot be combined with extra positional arguments")
     resolved = resolve_profile_cli(profile, host, remote_dir)
     backend_name, target = _backend(resolved, backend)
-    cli_env = _resolve_env({}, env or [], env_file)
+    cli_env = resolve_env({}, env or [], env_file)
     merged_env = dict(resolved.env)
     merged_env.update(cli_env)
-    docker_target = _resolve_docker_target(
+    docker_target = resolve_docker_target(
         resolved.docker,
         enabled=docker,
         image=docker_image,
@@ -172,7 +172,7 @@ def add(
         command = list(argv)
 
     spec = queue.job_spec(
-        name=name or _auto_name(shell, argv),
+        name=name or auto_name(shell, argv),
         command=command,
         env=merged_env,
         cwd=work_dir,
