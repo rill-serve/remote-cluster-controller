@@ -382,7 +382,15 @@ def test_following_a_slurm_log_stops_when_sacct_says_done(
     script = seen["script"]
     assert "tail -n 200 -F -- .rcc-runs/train.log 2>/dev/null &" in script
     assert "sacct -j 4320 -X -n -P --format=State" in script
-    assert "COMPLETED|FAILED|CANCELLED*" in script
+    assert (
+        "COMPLETED*|CANCELLED*|REVOKED*|FAILED*|BOOT_FAIL*|DEADLINE*|NODE_FAIL*|OUT_OF_MEMORY*|PREEMPTED*|TIMEOUT*|SPECIAL_EXIT*"
+        in script
+    )
+    # The glob list is the one table's terminal set; CANCELLED* catches "CANCELLED by N".
+    assert "CANCELLED by" not in script
+    # A requeued job lists its attempts oldest first: judge the LAST row, never the first.
+    assert "--format=State 2>/dev/null | tail -1)" in script
+    assert "head -1" not in script
     # A login node can take ~30s to see a batch node's write; don't exit early.
     assert "stat -c %s -- .rcc-runs/train.log" in script
     assert "waiting for .rcc-runs/train.log to appear" in script

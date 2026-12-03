@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from rcc import slurm
+from rcc import slurm_states as states
 from rcc.config import Profile
 from rcc.errors import RemoteError
 
@@ -170,7 +171,7 @@ def test_enrich_no_exitcode_field():
     ],
 )
 def test_queue_ok_reports_only_terminal_outcomes(state, expected):
-    assert slurm._queue_ok(state) is expected
+    assert states.ok_tri(state) is expected
 
 
 def test_enrich_garbage_exitcode_yields_none():

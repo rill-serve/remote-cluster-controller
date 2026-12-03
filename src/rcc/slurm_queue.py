@@ -25,6 +25,7 @@ import re
 import shlex
 
 from rcc import slurm
+from rcc import slurm_states as states
 from rcc.config import Profile
 from rcc.errors import RemoteError
 from rcc.queue import GPU_TOKEN, RUN_DIR
@@ -43,30 +44,6 @@ SACCT_FIELDS = ("JobID", "JobName", "State", "ExitCode", "Start", "End", "AllocT
 # sacct takes field *names* (squeue takes %-specs); with -P they arrive pipe-joined.
 _SACCT_FORMAT = ",".join(SACCT_FIELDS)
 DEFAULT_LOOKBACK = "now-7days"
-
-# Slurm state -> rcc queue state. Anything unmapped is classified by where it
-# came from: a squeue row is still live, a sacct row is over.
-_STATE_MAP = {
-    "PENDING": "pending",
-    "REQUEUED": "pending",
-    "RUNNING": "running",
-    "COMPLETING": "running",
-    "CONFIGURING": "running",
-    "RESIZING": "running",
-    "SUSPENDED": "running",
-    "COMPLETED": "done",
-    "CANCELLED": "cancelled",
-    "REVOKED": "cancelled",
-    "FAILED": "failed",
-    "BOOT_FAIL": "failed",
-    "DEADLINE": "failed",
-    "NODE_FAIL": "failed",
-    "OUT_OF_MEMORY": "failed",
-    "PREEMPTED": "failed",
-    "TIMEOUT": "failed",
-    "SPECIAL_EXIT": "failed",
-}
-
 
 # --------------------------------- transport -------------------------------- #
 
@@ -113,10 +90,8 @@ def history_rows(profile: Profile, since: str = DEFAULT_LOOKBACK) -> list[dict[s
 
 
 def map_state(state: str, *, live: bool) -> str:
-    # squeue/sacct append detail ("CANCELLED by 1000", "TIMEOUT+"), so match the
-    # leading token only.
-    key = state.strip().upper().split(" ", 1)[0].rstrip("+")
-    return _STATE_MAP.get(key, "running" if live else "done")
+    """Slurm state -> the queue's vocabulary (see :mod:`rcc.slurm_states`)."""
+    return states.queue_state(state, live=live)
 
 
 def parse_exit_code(value: str) -> int | None:
@@ -388,20 +363,6 @@ FOLLOW_POLL = 2.0
 # wrote it. Shared filesystems cache directory entries for tens of seconds, so
 # exiting the moment sacct says COMPLETED would print nothing at all.
 FOLLOW_GRACE = 60.0
-# sacct's own spellings; the queue is over once one of these shows up.
-_TERMINAL_STATES = (
-    "COMPLETED",
-    "FAILED",
-    "CANCELLED*",
-    "TIMEOUT",
-    "OUT_OF_MEMORY",
-    "NODE_FAIL",
-    "PREEMPTED",
-    "BOOT_FAIL",
-    "DEADLINE",
-    "REVOKED",
-    "SPECIAL_EXIT",
-)
 
 
 def follow_script(
@@ -416,7 +377,9 @@ def follow_script(
     has appeared and stopped growing — otherwise a short job's whole output is
     lost. A purged job (no sacct row for a while) also ends the follow.
     """
-    states = "|".join(_TERMINAL_STATES)
+    # sacct lists a requeued job's attempts oldest first: the LAST row is the
+    # current attempt (head -1 would stop on the first PREEMPTED attempt).
+    terminal = "|".join(states.terminal_patterns())
     log = shlex.quote(filename)
     return "\n".join(
         [
@@ -428,13 +391,13 @@ def follow_script(
             "trap 'kill \"$reader\" 2>/dev/null; true' EXIT",
             "blank=0",
             "while :; do",
-            f"  state=$(sacct -j {job_id} -X -n -P --format=State 2>/dev/null | head -1)",
+            f"  state=$(sacct -j {job_id} -X -n -P --format=State 2>/dev/null | tail -1)",
             '  if [[ -z "$state" ]]; then',
             "    blank=$((blank + 1))",
             "    [[ $blank -ge 15 ]] && break",
             "  else",
             "    blank=0",
-            f'    case "$state" in {states}) break;; esac',
+            f'    case "$state" in {terminal}) break;; esac',
             "  fi",
             f"  sleep {poll}",
             "done",

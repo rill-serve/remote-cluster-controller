@@ -17,6 +17,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from rcc import slurm_states as states
 from rcc.config import Profile, SlurmSpec
 from rcc.errors import RemoteError
 from rcc.ssh import check_ssh_connection, run_remote, run_remote_capture
@@ -323,14 +324,9 @@ def update(profile: Profile, job_id: str, dependency: str) -> int:
 # job wait: poll squeue, then classify the final state via sacct (issue #2 P2)
 # --------------------------------------------------------------------------- #
 
-# State machines are sticky; treat anything *not* explicitly successful as a
-# failure for exit-code purposes. Slurm states are uppercase; we match prefixes.
-_OK_STATES = ("COMPLETED",)
-# A job that lost its allocation to a higher-priority one. sacct records one
-# PREEMPTED allocation row per preemption; with --requeue (or the partition's
-# PreemptMode=requeue) the next row is the retry. Prefix match: sacct may append
-# detail to some states (e.g. "CANCELLED by 1000").
-_PREEMPTED_PREFIX = "PREEMPTED"
+# State semantics (what is COMPLETED, what is PREEMPTED, decorated spellings
+# like "CANCELLED by 1000") live in rcc.slurm_states; this module only decides
+# what they mean for rcc's exit codes.
 
 # rcc exit code for "the job was preempted and *not* requeued" — the job is gone
 # and needs a resubmit. Kept distinct from 0 (ok), 124 (wait timeout), 127 (Slurm
@@ -352,12 +348,12 @@ class JobOutcome:
 
     @property
     def ok(self) -> bool:
-        return self.state in _OK_STATES
+        return states.is_ok(self.state)
 
     @property
     def preempted(self) -> bool:
         """The *final* attempt was preempted, i.e. the job was not requeued."""
-        return self.state is not None and self.state.startswith(_PREEMPTED_PREFIX)
+        return states.is_preempted(self.state)
 
 
 def squeue_state_argv(job_id: str) -> list[str]:
@@ -414,7 +410,7 @@ def parse_outcome(output: str) -> JobOutcome:
     if not rows:
         return JobOutcome(state=None, exit_code=None, raw="")
     state, exit_code, signal, reason, line = rows[-1]
-    preempted_count = sum(1 for r in rows[:-1] if r[0].startswith(_PREEMPTED_PREFIX))
+    preempted_count = sum(1 for r in rows[:-1] if states.is_preempted(r[0]))
     return JobOutcome(
         state=state or None,
         exit_code=exit_code,
@@ -631,17 +627,6 @@ def submit_with_retry(
 # Structured job listing/status
 # --------------------------------------------------------------------------- #
 
-_FAILED_STATES = {
-    "BOOT_FAIL",
-    "CANCELLED",
-    "DEADLINE",
-    "FAILED",
-    "NODE_FAIL",
-    "OUT_OF_MEMORY",
-    "PREEMPTED",
-    "TIMEOUT",
-}
-
 
 def sacct_json_argv(job_id: str) -> list[str]:
     """sacct with ``--parsable`` (the well-established ``-P``) keeping its header.
@@ -698,8 +683,8 @@ def _enrich(row: dict[str, str]) -> dict[str, object]:
         out["signal"] = sig
     state = row.get("State")
     if state:
-        out["ok"] = state in _OK_STATES
-        out["preempted"] = state.startswith(_PREEMPTED_PREFIX)
+        out["ok"] = states.is_ok(state)
+        out["preempted"] = states.is_preempted(state)
     return out
 
 
@@ -721,14 +706,6 @@ def _squeue_rows(profile: Profile, *, start: bool = False) -> list[dict[str, str
     return parse_rows(data, list(columns), separator=_SQUEUE_SEPARATOR)
 
 
-def _queue_ok(state: str) -> bool | None:
-    if state in _OK_STATES:
-        return True
-    if state in _FAILED_STATES:
-        return False
-    return None
-
-
 def list_jobs_json(profile: Profile, *, start: bool = False) -> list[dict[str, object]]:
     """Return the current user's queued/running jobs as structured records."""
     ensure_slurm(profile)
@@ -742,7 +719,7 @@ def list_jobs_json(profile: Profile, *, start: bool = False) -> list[dict[str, o
         if row["State"] == "PENDING":
             start_time = estimates.get(row["JobID"], start_time)
         job: dict[str, object] = dict(row)
-        job["ok"] = _queue_ok(row["State"])
+        job["ok"] = states.ok_tri(row["State"])
         job["StartTime"] = (
             None if start_time.casefold() in {"", "n/a", "none", "unknown"} else start_time
         )
