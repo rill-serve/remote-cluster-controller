@@ -671,23 +671,30 @@ $ rcc ps
 /home/me/rill
 
 beverin (default) · beverin.example.com:/scratch/rill · ssh open · queue ssh
-  tmux   sweep-1733000000             created Tue Dec  3 10:00:00 2026  attached 0
-  queue        7  running   prep                     -
-  queue        8  pending   train                    any:2       7
+  tmux   sweep-1733000000           created Tue Dec  3 10:00:00 2026  attached 0
+  ID  STATE    NAME   GPUS   AFTER
+   7  running  prep   -      -
+   8  pending  train  any:2  7
+  3 finished (rcc ps -l)
 
 alps · alps.example.com:/users/me/rill · ssh open · queue slurm
-  queue   524614  running   eval                     -
-  queue   524620  pending   ablation                -
+      ID  STATE    NAME      GPUS
+  524614  running  eval      -
+  524620  pending  ablation  -
 
 sgs · sgs.example.com:/data/rill · ssh closed
   ! SSH authentication or connection failed for sgs.example.com: ... timed out
 ```
 
 One section per profile. The header names the host and directory, whether the
-ControlMaster is open, and which queue backend the host resolved to. The rows
-are the host's tmux sessions (`rcc run --detach`) and its queue (`rcc q` — the
-built-in dispatcher, or Slurm when the host has `sbatch`), in the same columns
-`rcc q ps` uses.
+ControlMaster is open, and which queue backend the host resolved to. Under it,
+the host's tmux sessions (`rcc run --detach`) and a table of its queue (`rcc q`
+— the built-in dispatcher, or Slurm when the host has `sbatch`) in the same
+columns `rcc q ps` uses: `ID`, `STATE`, `NAME`, `GPUS`, plus `EXIT` once a row
+has an exit code and `AFTER` once a row depends on another; widths grow to fit
+the names. Finished jobs — done, cancelled or failed — are left out unless
+`-l`; a dispatcher host then notes how many there are, so "idle" and "idle but
+with history" read differently.
 
 How it behaves when things go wrong:
 
@@ -708,7 +715,7 @@ else.
 
 `--json` is `{project, default, profiles: [{profile, host, remote_dir,
 ssh_open, backend, sessions: [{name, created, attached}], jobs: [...the q ps
-rows...], errors: [...]}]}`.
+rows...], finished, errors: [...]}]}`.
 
 ### `rcc ledger`: what this project launched where
 

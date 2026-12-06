@@ -770,8 +770,11 @@ def _daemon_info(root):
 def _op_ps(options):
     root = options["root"]
     _ensure_dirs(root)
+    all_jobs = bool(options.get("all"))
     rows = []
-    for state in (RUNNING, PENDING, DONE):
+    # Finished jobs sit in done/ whatever state they recorded (done, cancelled,
+    # failed); they are only read when asked for, so the live view stays live.
+    for state in (RUNNING, PENDING, DONE) if all_jobs else (RUNNING, PENDING):
         for jid, job in _load_jobs(root, state):
             row = {
                 key: job.get(key)
@@ -794,12 +797,12 @@ def _op_ps(options):
             row["backend"] = "ssh"
             row["log"] = _log_path(root, row["name"])
             rows.append(row)
-    if not options.get("all"):
-        rows = [row for row in rows if row["state"] != DONE]
     return {
         "slots": _read_slots(root, options.get("default_slots") or DEFAULT_SLOTS),
         "daemon": _daemon_info(root),
         "backend": "ssh",
+        # How many finished jobs -l would add: a listdir, not N file reads.
+        "finished": len(_ids(root, DONE)),
         "jobs": sorted(rows, key=lambda row: (row["state"] != RUNNING, row["id"])),
     }
 

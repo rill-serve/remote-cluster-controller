@@ -210,21 +210,13 @@ def ps(
     head = f"{resolved.host} · slots {slots} · {where}" if slots else f"{resolved.host} · {where}"
     typer.echo(head)
     rows = payload.get("jobs") or []
+    for line in queue.job_table(rows, backend=merged):
+        typer.echo(line)
     if not rows:
         typer.echo("Queue is empty.")
-        return
-    extra = f"{'BACKEND':<8} " if merged else ""
-    typer.echo(f"{'ID':>7}  {'STATE':<9} {extra}{'NAME':<26} {'GPUS':<8} {'EXIT':<5} AFTER")
-    for row in rows:
-        exit_code = "" if row.get("exit_code") is None else str(row["exit_code"])
-        after = ",".join(str(dep) for dep in row.get("after") or [])
-        backend_cell = f"{row.get('backend', '-'):<8} " if merged else ""
-        typer.echo(
-            f"{row['id']:>7}  {row['state']:<9} {backend_cell}{row.get('name') or '-':<26} "
-            f"{queue.describe_gpus(row.get('gpus')):<8} {exit_code:<5} {after}"
-        )
-        if row.get("error"):
-            typer.echo(f"{'':>7}  ! {row['error']}")
+    finished = int(payload.get("finished") or 0)
+    if finished and not all_jobs:
+        typer.echo(f"{finished} finished (rcc q ps -l)")
 
 
 def _merged_ps(resolved: Profile, all_jobs: bool, limit: int | None = None) -> dict:

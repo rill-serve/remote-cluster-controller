@@ -47,6 +47,9 @@ class ProfileStatus:
     sessions: list[bg.SessionInfo] = field(default_factory=list)
     jobs: list[dict[str, Any]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Finished jobs ``-l`` would add (dispatcher hosts only; Slurm's history is
+    # sacct's and is not counted), so the view can say what it left out.
+    finished: int = 0
 
     @property
     def empty(self) -> bool:
@@ -58,6 +61,7 @@ class Overview:
     project: Path
     default: str | None
     profiles: list[ProfileStatus]
+    all_jobs: bool = False
 
 
 # --------------------------------- scope ----------------------------------- #
@@ -113,7 +117,9 @@ def probe(name: str, profile: Profile, *, all_jobs: bool = False) -> ProfileStat
         status.ssh_open = mux_check(profile, include_user=True)
         status.backend = queue.resolve_backend(profile, profile.queue_backend)
         target = queue if status.backend == "ssh" else slurm_queue
-        status.jobs = list(target.ps(profile, all=all_jobs).get("jobs") or [])
+        payload = target.ps(profile, all=all_jobs)
+        status.jobs = list(payload.get("jobs") or [])
+        status.finished = int(payload.get("finished") or 0)
     except RemoteError as exc:
         status.errors.append(str(exc))
         if exc.exit_code == 255:
@@ -144,7 +150,7 @@ def collect(
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(selected))) as pool:
         futures = [pool.submit(probe, n, p, all_jobs=all_jobs) for n, p in selected.items()]
         profiles = [future.result() for future in futures]
-    return Overview(project=project, default=default, profiles=profiles)
+    return Overview(project=project, default=default, profiles=profiles, all_jobs=all_jobs)
 
 
 # -------------------------------- render ----------------------------------- #
@@ -161,16 +167,6 @@ def _header(status: ProfileStatus, default: str | None) -> str:
     return " · ".join(bits)
 
 
-def _job_line(row: dict[str, Any]) -> str:
-    # Same columns as `q ps`; the header names the backend for the whole section.
-    exit_code = "" if row.get("exit_code") is None else str(row["exit_code"])
-    after = ",".join(str(dep) for dep in row.get("after") or [])
-    return (
-        f"  {'queue':<6} {row['id']:>7}  {row['state']:<9} "
-        f"{row.get('name') or '-':<26} {queue.describe_gpus(row.get('gpus')):<8} {exit_code:<5} {after}"
-    ).rstrip()
-
-
 def render(overview: Overview) -> str:
     lines = [str(overview.project)]
     if not overview.profiles:
@@ -182,10 +178,19 @@ def render(overview: Overview) -> str:
             lines.append(f"  ! {error}")
         for s in status.sessions:
             lines.append(f"  tmux   {s.name:<26} created {s.created}  attached {s.attached}")
-        for row in status.jobs:
-            lines.append(_job_line(row))
+        for line in queue.job_table(status.jobs):
+            lines.append(f"  {line}")
+        # Finished rows are in the table with -l; otherwise say how many went
+        # unlisted, so "idle" and "idle but with history" look different.
+        hint = (
+            f"{status.finished} finished (rcc ps -l)"
+            if status.finished and not overview.all_jobs
+            else ""
+        )
         if status.empty:
-            lines.append("  nothing running")
+            lines.append("  nothing running" + (f" · {hint}" if hint else ""))
+        elif hint:
+            lines.append(f"  {hint}")
     return "\n".join(lines)
 
 

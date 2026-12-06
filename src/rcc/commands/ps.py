@@ -22,9 +22,10 @@ def ps(
 
     One section per profile: tmux sessions from ``rcc run --detach`` plus the
     queue (``rcc q``) or Slurm jobs for that host, so a project spread over
-    several hosts is checked with one command. Hosts are probed in parallel;
-    an unreachable one is reported in place rather than failing the view.
-    ``rcc ledger`` is the history of what was launched from here.
+    several hosts is checked with one command. Finished jobs (done, cancelled,
+    failed) are left out unless ``-l``; a line notes how many there are. Hosts
+    are probed in parallel; an unreachable one is reported in place rather than
+    failing the view. ``rcc ledger`` is the history of what was launched from here.
     """
     overrides = merge_cli_overrides(profile=profile, host=host, remote_dir=remote_dir)
     result = overview.collect(

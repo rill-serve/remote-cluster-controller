@@ -479,3 +479,52 @@ def logs(profile: Profile, ref: str | int | None, *, follow: bool) -> int:
 
 def log_path(profile: Profile, ref: str | int | None) -> str:
     return bg.log_path(profile, resolve_name(profile, ref))
+
+
+# -------------------------------- rendering -------------------------------- #
+
+
+def job_table(rows: list[dict[str, Any]], *, backend: bool = False) -> list[str]:
+    """Render ``ps`` rows (either backend) as an aligned table with a header.
+
+    Columns follow the data: EXIT appears once a row carries an exit code,
+    AFTER once a row depends on another, and every width grows to fit its
+    cells, so a long job name no longer pushes its own row's GPUS/EXIT out of
+    line. A job's ``error`` (if any) is printed under its row.
+    """
+    if not rows:
+        return []
+    ids = [str(row["id"]) for row in rows]
+    after = [",".join(str(dep) for dep in row.get("after") or []) or "-" for row in rows]
+    columns: list[tuple[str, list[str]]] = [
+        ("ID", ids),
+        ("STATE", [str(row.get("state") or "-") for row in rows]),
+        ("NAME", [str(row.get("name") or "-") for row in rows]),
+    ]
+    if backend:
+        columns.append(("BACKEND", [str(row.get("backend") or "-") for row in rows]))
+    columns.append(("GPUS", [describe_gpus(row.get("gpus")) for row in rows]))
+    if any(row.get("exit_code") is not None for row in rows):
+        columns.append(
+            (
+                "EXIT",
+                ["-" if row.get("exit_code") is None else str(row["exit_code"]) for row in rows],
+            )
+        )
+    if any(after_cell != "-" for after_cell in after):
+        columns.append(("AFTER", after))
+    widths = [max(len(title), *(len(cell) for cell in cells)) for title, cells in columns]
+
+    def line(cells: list[str]) -> str:
+        # IDs are numbers, so they line up on the right; the rest on the left.
+        return (
+            f"{cells[0]:>{widths[0]}}  "
+            + "  ".join(f"{cell:<{width}}" for cell, width in zip(cells[1:], widths[1:]))
+        ).rstrip()
+
+    lines = [line([title for title, _ in columns])]
+    for index, row in enumerate(rows):
+        lines.append(line([cells[index] for _, cells in columns]))
+        if row.get("error"):
+            lines.append(f"{'':>{widths[0]}}  ! {row['error']}")
+    return lines

@@ -131,6 +131,17 @@ def test_probe_reads_slurm_when_that_is_the_backend():
     q_ps.assert_not_called()
 
 
+def test_probe_records_how_many_finished_jobs_were_left_out():
+    with (
+        patch("rcc.overview.mux_check", return_value=True),
+        patch("rcc.overview.queue.resolve_backend", return_value="ssh"),
+        patch("rcc.overview.queue.ps", return_value={"jobs": [], "finished": 3}),
+        patch("rcc.overview.bg.list_sessions", return_value=[]),
+    ):
+        status = overview.probe("p", make_profile())
+    assert status.jobs == [] and status.finished == 3 and status.empty
+
+
 def test_probe_reports_an_unreachable_host_without_waiting_on_tmux():
     with (
         patch("rcc.overview.mux_check", return_value=False),
@@ -187,7 +198,9 @@ def test_collect_probes_concurrently_and_keeps_config_order(rcc_project: Path, m
     assert [s.profile for s in result.profiles] == ["alpha", "beta"]
     assert result.default == "alpha"
     assert result.project == rcc_project
+    assert result.all_jobs is False
     assert seen == ["alpha", "beta"]
+    assert overview.collect(Path.cwd(), all_jobs=True).all_jobs is True
 
 
 def test_collect_with_no_profiles_is_empty(tmp_path: Path, isolated_user_config: Path, monkeypatch):
@@ -260,11 +273,62 @@ def test_render_sections_per_profile_with_a_default_marker():
     assert (
         "  tmux   sweep                      created Tue Dec  3 10:00:00 2026  attached 0" in lines
     )
-    by_id = {line.split()[1]: line for line in lines if line.startswith("  queue")}
-    assert by_id["7"].split() == ["queue", "7", "running", "prep", "-"]
-    assert by_id["8"].split() == ["queue", "8", "pending", "train", "any:2", "7"]
+    by_id = {
+        parts[0]: parts for line in lines if (parts := line.split()) and parts[0] in {"7", "8"}
+    }
+    assert by_id["7"] == ["7", "running", "prep", "-", "-"]  # AFTER is "-" without a dependency
+    assert by_id["8"] == ["8", "pending", "train", "any:2", "7"]
+    # No row has an exit code, so EXIT is not printed; AFTER is, because one depends.
+    header = next(line for line in lines if line.split()[:1] == ["ID"])
+    assert header.split() == ["ID", "STATE", "NAME", "GPUS", "AFTER"]
+    for jid, parts in by_id.items():  # every cell starts under its column title
+        row = next(line for line in lines if line.split()[:1] == [jid])
+        assert row[header.index("NAME") :].startswith(parts[2])
+        assert row[header.index("AFTER") :].strip() == parts[-1]
     assert "b · h2:/srv/b · ssh closed" in lines
     assert "  ! SSH authentication or connection failed" in lines
+
+
+def test_render_lists_finished_rows_with_l_and_otherwise_hints_at_them():
+    idle = overview.Overview(
+        project=Path("/p"),
+        default=None,
+        profiles=[overview.ProfileStatus("a", "h", "/x", finished=12)],
+    )
+    assert overview.render(idle).splitlines()[-1] == "  nothing running · 12 finished (rcc ps -l)"
+
+    cancelled = {
+        "id": 2,
+        "name": "x",
+        "state": "cancelled",
+        "gpus": [2, 3],
+        "exit_code": 1,
+        "after": [],
+    }
+    everything = overview.Overview(
+        project=Path("/p"),
+        default=None,
+        all_jobs=True,
+        profiles=[overview.ProfileStatus("a", "h", "/x", finished=1, jobs=[cancelled])],
+    )
+    text = overview.render(everything)
+    assert "finished (rcc ps -l)" not in text
+    assert [line.split() for line in text.splitlines() if line.split()[:1] == ["2"]] == [
+        ["2", "cancelled", "x", "2,3", "1"]
+    ]
+    assert any(
+        line.split() == ["ID", "STATE", "NAME", "GPUS", "EXIT"] for line in text.splitlines()
+    )
+
+
+def test_render_keeps_the_hint_next_to_live_rows():
+    status = overview.ProfileStatus(
+        "a", "h", "/x", finished=3, jobs=[{"id": 4, "name": "n", "state": "running"}]
+    )
+    text = overview.render(overview.Overview(project=Path("/p"), default=None, profiles=[status]))
+    lines = text.splitlines()
+    assert lines[-1] == "  3 finished (rcc ps -l)"
+    assert lines[-2].split() == ["4", "running", "n", "-"]
 
 
 def test_render_marks_idle_profiles():
@@ -317,8 +381,11 @@ def test_cli_ps_shows_every_project_profile(rcc_project: Path, monkeypatch):
     assert "alpha (default) · alpha.example.com:/srv/alpha · ssh open · queue ssh" in result.output
     assert "beta · beta.example.com:/srv/beta · ssh open · queue ssh" in result.output
     assert "nothing running" in result.output  # alpha
-    queue_rows = [line for line in result.output.splitlines() if line.startswith("  queue")]
-    assert len(queue_rows) == 1 and queue_rows[0].split() == ["queue", "1", "running", "beta", "-"]
+    assert any(
+        line.split() == ["ID", "STATE", "NAME", "GPUS"] for line in result.output.splitlines()
+    )
+    queue_rows = [line for line in result.output.splitlines() if line.split()[:1] == ["1"]]
+    assert len(queue_rows) == 1 and queue_rows[0].split() == ["1", "running", "beta", "-"]
 
 
 def test_cli_ps_profile_flag_narrows(rcc_project: Path, monkeypatch):

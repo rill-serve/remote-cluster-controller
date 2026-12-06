@@ -276,6 +276,21 @@ def test_stop_all_covers_pending_and_running(root: str):
     assert states == {"run": "cancelled", "wait": "cancelled"}
 
 
+def test_ps_leaves_out_every_finished_state_unless_all(root: str):
+    # done/ holds done, cancelled and failed alike; none belongs in the live view.
+    submit(root, "a")  # runs and finishes: done
+    submit(root, "b")  # cancelled while pending: finished, but not "done"
+    rq._op_stop({"root": root, "refs": ["b"]})
+    drain(root, {})
+    assert rq._ids(root, rq.DONE) == [1, 2]
+    live = rq._op_ps({"root": root})
+    assert live["jobs"] == []
+    assert live["finished"] == 2
+    every = rq._op_ps({"root": root, "all": True})
+    assert {row["state"] for row in every["jobs"]} == {"done", "cancelled"}
+    assert every["finished"] == 2
+
+
 # --------------------------------- GPUs ------------------------------------ #
 
 
@@ -699,6 +714,38 @@ def test_queue_ps_json_passes_the_payload_through(rcc_project: Path, monkeypatch
     assert json.loads(result.output)["slots"] == 2
 
 
+def test_q_ps_hints_at_finished_jobs_unless_l_lists_them(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    monkeypatch.setattr(
+        "rcc.commands.queue.queue.ps",
+        lambda _p, *, all=False, limit=None: _payload(finished=12, jobs=[]),
+    )
+    result = runner.invoke(app, ["q", "ps"])
+    assert result.exit_code == 0, result.output
+    assert "Queue is empty." in result.output
+    assert "12 finished (rcc q ps -l)" in result.output
+    result = runner.invoke(app, ["q", "ps", "-l"])
+    assert result.exit_code == 0, result.output
+    assert "finished" not in result.output
+
+
+def test_queue_ps_prints_the_table(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    monkeypatch.setattr(
+        "rcc.commands.queue.queue.ps", lambda _p, *, all=False, limit=None: _payload()
+    )
+    result = runner.invoke(app, ["queue", "ps"])
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines[0].split(" · ") == [
+        "alpha.example.com",
+        "slots 2",
+        "dispatcher pid 42 since 2026-01-01T00:00:00+00:00",
+    ]
+    assert lines[1].split() == ["ID", "STATE", "NAME", "GPUS"]
+    assert lines[2].split() == ["7", "running", "sweep", "0"]
+
+
 def test_client_wraps_remote_failures(rcc_project: Path, monkeypatch):
     import subprocess as sp
 
@@ -718,6 +765,58 @@ def test_status_reports_how_a_job_ended(root: str):
     drain(root, {})
     assert rq._op_status({"root": root, "ref": "a"})["state"] == "done"
     assert rq._op_status({"root": root, "ref": "b"})["state"] == "cancelled"
+
+
+# -------------------------------- rendering -------------------------------- #
+
+
+def test_job_table_aligns_columns_and_adapts_them_to_the_rows():
+    rows = [
+        {
+            "id": 1,
+            "name": "a-much-longer-job-name",
+            "state": "running",
+            "gpus": {"mode": "any", "count": 4},
+            "after": [],
+        },
+        {"id": 4000001, "name": "b", "state": "pending", "gpus": [2, 3], "after": [1]},
+    ]
+    lines = queue.job_table(rows)
+    # No exit code anywhere -> no EXIT column; one dependency -> AFTER. A name
+    # longer than the old fixed 26 widens NAME for every row, not just its own.
+    assert lines == [
+        "     ID  STATE    NAME                    GPUS   AFTER",
+        "      1  running  a-much-longer-job-name  any:4  -",
+        "4000001  pending  b                       2,3    1",
+    ]
+
+
+def test_job_table_adds_exit_and_backend_columns_and_error_lines_when_present():
+    rows = [
+        {
+            "id": 1,
+            "name": "a",
+            "state": "failed",
+            "gpus": None,
+            "exit_code": 2,
+            "after": [],
+            "backend": "ssh",
+            "error": "python3: not found",
+        },
+        {"id": 2, "name": "b", "state": "done", "gpus": None, "exit_code": 0, "backend": "slurm"},
+    ]
+    lines = queue.job_table(rows, backend=True)
+    assert [line.split() for line in lines] == [
+        ["ID", "STATE", "NAME", "BACKEND", "GPUS", "EXIT"],
+        ["1", "failed", "a", "ssh", "-", "2"],
+        ["!", "python3:", "not", "found"],
+        ["2", "done", "b", "slurm", "-", "0"],
+    ]
+    assert lines[2].index("!") == lines[0].index("STATE")  # indented past the ID column
+
+
+def test_job_table_is_empty_for_no_rows():
+    assert queue.job_table([]) == []
 
 
 def test_client_wait_returns_the_exit_code(monkeypatch):
