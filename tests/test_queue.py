@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -166,13 +167,41 @@ def test_slots_serialize_jobs_in_id_order(root: str):
     assert [row["exit_code"] for row in payload["jobs"]] == [0, 0]
 
 
+def _waits_for_other(root: str, name: str, other: str) -> list[str]:
+    """A job that succeeds only if ``other`` started while it was running.
+
+    It plants its own marker, then polls for the other job's for up to ~2 s and
+    exits 3 if that never appears. Run concurrently the two succeed; run one
+    after the other, the first cannot see the second's marker in time.
+    """
+    markers = shlex.quote(f"{root}/markers")
+    return [
+        "bash",
+        "-c",
+        f"mkdir -p {markers}; touch {markers}/{name}.started; "
+        f"for i in $(seq 40); do [ -f {markers}/{other}.started ] && exit 0; sleep 0.05; done; "
+        "exit 3",
+    ]
+
+
 def test_two_slots_run_jobs_concurrently(root: str):
-    submit(root, "one", ["bash", "-lc", "sleep 0.6; echo one"])
-    submit(root, "two", ["bash", "-lc", "sleep 0.6; echo two"])
-    start = time.monotonic()
+    # The jobs prove the overlap themselves; the harness asserts no wall-clock
+    # (a loaded machine made a 1.4 s budget fail).
+    submit(root, "one", _waits_for_other(root, "one", "two"))
+    submit(root, "two", _waits_for_other(root, "two", "one"))
     payload = drain(root, {}, slots=2)
-    assert time.monotonic() - start < 1.4  # serial would take >= 1.2s plus drain
-    assert {row["name"] for row in payload["jobs"]} == {"one", "two"}
+    codes = {row["name"]: row["exit_code"] for row in payload["jobs"]}
+    assert codes == {"one": 0, "two": 0}
+
+
+def test_one_slot_serializes_the_same_jobs(root: str):
+    # The control for the test above: behind a single slot the first job never
+    # sees the second's marker and fails; the second, started later, passes.
+    submit(root, "one", _waits_for_other(root, "one", "two"))
+    submit(root, "two", _waits_for_other(root, "two", "one"))
+    payload = drain(root, {}, slots=1)
+    codes = {row["name"]: row["exit_code"] for row in payload["jobs"]}
+    assert codes == {"one": 3, "two": 0}
 
 
 def test_job_records_its_exit_code_and_status_file(root: str):
