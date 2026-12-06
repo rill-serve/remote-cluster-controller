@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -106,5 +107,7 @@ def test_config_prints_docker_details(tmp_path: Path, monkeypatch):
 def test_run_help_mentions_remote_docker_semantics():
     result = runner.invoke(app, ["run", "--help"])
     assert result.exit_code == 0, result.output
-    assert "SSH remote host" in result.output
-    assert "remote-host path" in result.output
+    # Newer typer wraps the rich help at the CliRunner's narrow width; compare it flat.
+    flat = re.sub(r"[\s│╭╮╰╯─]+", " ", result.output)
+    assert "SSH remote host" in flat
+    assert "remote-host path" in flat

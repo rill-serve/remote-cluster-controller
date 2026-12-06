@@ -6,7 +6,6 @@ import sys
 from collections.abc import Callable
 from typing import ParamSpec, TypeVar
 
-import click.exceptions
 import typer
 
 from rcc import __version__
@@ -30,6 +29,14 @@ from rcc.errors import ConfigError, MissingDependencyError, RccError, RemoteErro
 
 P = ParamSpec("P")
 R = TypeVar("R")
+
+# The base of every usage error typer raises: click's UsageError up to typer 0.25, its
+# vendored twin from 0.26 on, when typer stopped depending on the `click` package and rcc
+# could no longer import it (issue #15). typer.BadParameter is public in both and derives
+# from it, so follow its MRO instead; BadParameter itself is the fallback.
+_USAGE_ERROR = next(
+    (cls for cls in typer.BadParameter.__mro__ if cls.__name__ == "UsageError"), typer.BadParameter
+)
 
 app = typer.Typer(
     help="rcc - remote cluster controller: push, pull, run, shell over SSH + rsync.",
@@ -78,11 +85,10 @@ def _wrap(fn: Callable[P, R]) -> Callable[P, R | None]:
     def inner(*args: P.args, **kwargs: P.kwargs) -> R | None:
         try:
             return fn(*args, **kwargs)
-        except typer.Exit:
-            raise
-        except click.exceptions.UsageError:
-            # typer.BadParameter and friends: let click print its usage error and
-            # exit 2, the same code rcc uses for every usage/config problem.
+        except (typer.Exit, _USAGE_ERROR):
+            # typer handles its own: Exit carries the code, and a usage error (every
+            # `raise typer.BadParameter` in rcc/commands) is printed with the usage and
+            # exits 2, the same code rcc uses for every usage/config problem.
             raise
         except Exception as exc:
             _handle_rcc_error(exc)

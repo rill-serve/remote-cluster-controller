@@ -54,6 +54,10 @@ larger pieces are in the README (→ Design).
   dispatcher expanded the host-wide lock once per GPU index and its second `flock` on that same
   file contested the first, so the job sat pending forever. The lock is now taken once, as
   `rcc run` already did (issue #16).
+- rcc failed on every command when installed with **typer >= 0.26** (`No module named 'click'`):
+  `rcc.cli` imported `click`, which typer used to pull in and now vendors. rcc no longer imports
+  it, usage errors still exit `2` on either typer, and a test keeps every rcc import within the
+  declared dependencies (issue #15).
 
 ### Changed
 
