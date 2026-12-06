@@ -707,7 +707,10 @@ def _gpu_claim(root, job, *, deny=()):
         if not candidates:
             raise ValueError("requested %d GPUs but only %d are usable" % (count, len(available)))
     for window in candidates:
-        paths = [_path(template, index) for index in window]
+        # A lock template without {N} yields one path for every index: the whole
+        # host, as in _remote_gpu. Take that file once, not once per GPU -- a second
+        # open+flock on the same file would contest the first and never dispatch (#16).
+        paths = list(dict.fromkeys(_path(template, index) for index in window))
         fds = _gpu_acquire(paths)
         if fds is None:
             continue

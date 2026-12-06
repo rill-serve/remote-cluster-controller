@@ -50,6 +50,10 @@ larger pieces are in the README (→ Design).
 - `job tail` on a profile without `remote_dir` silently looked in the home directory.
 - `rcc config` text output never showed `queue_slots` / `queue_backend` / `queue_sbatch_options`.
 - A whitespace-only `-s` snippet crashed detached-run naming.
+- `rcc q add --gpus 0,1 --gpu-lock <path>` with a path **without `{N}`** never dispatched: the
+  dispatcher expanded the host-wide lock once per GPU index and its second `flock` on that same
+  file contested the first, so the job sat pending forever. The lock is now taken once, as
+  `rcc run` already did (issue #16).
 
 ### Changed
 

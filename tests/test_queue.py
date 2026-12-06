@@ -314,6 +314,71 @@ def test_gpu_contention_keeps_the_second_job_pending(root: str, tmp_path: Path):
     assert [row["exit_code"] for row in payload["jobs"]] == [0, 0]
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"mode": "indices", "indices": [0, 1]},  # --gpus 0,1, the report in #16
+        {"mode": "any", "count": 2},  # --gpus any:2: every candidate window is 2 GPUs
+    ],
+)
+def test_host_wide_lock_is_taken_once_for_every_gpu(
+    root: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spec: dict
+):
+    # A lock path without {N} is one file for the whole host. The dispatcher used to open
+    # it once per GPU index, and the second flock contested the first, so the job waited
+    # in _GpuWait forever (issue #16).
+    monkeypatch.setattr(rq, "_gpu_indices", lambda: [0, 1, 2])
+    lock = str(tmp_path / "host.lock")
+    submit(
+        root,
+        "host",
+        ["bash", "-lc", "echo $CUDA_VISIBLE_DEVICES"],
+        gpus=spec,
+        gpu_lock=lock,
+    )
+    children: dict = {}
+    rq._tick(root, children, default_slots=1)
+    assert rq._ids(root, rq.RUNNING) == [1]
+    assert rq._ids(root, rq.PENDING) == []
+    # One lock file, one ownership record for it -- not one per GPU.
+    assert [path.name for path in tmp_path.glob("*.lock")] == ["host.lock"]
+    assert len(list(tmp_path.glob("host.lock.owner.*"))) == 1
+    payload = drain(root, children, slots=1)
+    row = payload["jobs"][0]
+    assert row["exit_code"] == 0
+    assert row["gpus"] == [0, 1]
+    assert "0,1" in Path(root, ".rcc-runs", "host.log").read_text()
+    assert list(tmp_path.glob("host.lock.owner.*")) == []
+
+
+def test_host_wide_lock_serializes_jobs_on_different_gpus(root: str, tmp_path: Path):
+    # The whole-host lock is held by the first job even though the second asks for
+    # another GPU: it waits, exactly like a per-GPU lock would make it wait.
+    lock = str(tmp_path / "host.lock")
+    submit(
+        root,
+        "first",
+        ["bash", "-lc", "sleep 0.4"],
+        gpus={"mode": "indices", "indices": [0, 1]},
+        gpu_lock=lock,
+    )
+    submit(
+        root,
+        "second",
+        ["bash", "-lc", "true"],
+        gpus={"mode": "indices", "indices": [2]},
+        gpu_lock=lock,
+    )
+    children: dict = {}
+    rq._tick(root, children, default_slots=2)
+    assert rq._ids(root, rq.RUNNING) == [1]
+    assert rq._ids(root, rq.PENDING) == [2]
+    payload = drain(root, children, slots=2)
+    rows = jobs_by_name(payload)
+    assert rows["second"]["started"] >= rows["first"]["ended"]
+    assert [row["exit_code"] for row in payload["jobs"]] == [0, 0]
+
+
 def test_gpu_request_rejects_denied_indices(root: str, tmp_path: Path):
     submit(
         root,
