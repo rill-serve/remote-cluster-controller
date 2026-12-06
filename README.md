@@ -672,31 +672,40 @@ rcc ps --json               # machine-readable, for wrappers
 $ rcc ps
 /home/me/rill
 
-beverin (default) · beverin.example.com:/scratch/rill · ssh open · queue ssh
+[ beverin ]  ssh open    queue ssh    beverin.example.com:/scratch/rill  (default)
   tmux   sweep-1733000000           created Tue Dec  3 10:00:00 2026  attached 0  job zz9wxy2k
   ID  JOB       STATE    NAME   GPUS   AFTER
    7  -         running  prep   -      -
    8  k7v3q9f2  pending  train  any:2  7
   3 finished (rcc ps -l)
 
-alps · alps.example.com:/users/me/rill · ssh open · queue slurm
+[ alps    ]  ssh open    queue slurm  alps.example.com:/users/me/rill
       ID  STATE    NAME      GPUS
   524614  running  eval      -
   524620  pending  ablation  -
 
-sgs · sgs.example.com:/data/rill · ssh closed
+[ sgs     ]  ssh closed               sgs.example.com:/data/rill
   ! SSH authentication or connection failed for sgs.example.com: ... timed out
 ```
 
-One section per profile. The header names the host and directory, whether the
-ControlMaster is open, and which queue backend the host resolved to. Under it,
-the host's tmux sessions (`rcc run --detach`) and a table of its queue (`rcc q`
-— the built-in dispatcher, or Slurm when the host has `sbatch`) in the same
-columns `rcc q ps` uses: `ID`, `STATE`, `NAME`, `GPUS`, plus `EXIT` once a row
-has an exit code and `AFTER` once a row depends on another; widths grow to fit
-the names. Finished jobs — done, cancelled or failed — are left out unless
-`-l`; a dispatcher host then notes how many there are, so "idle" and "idle but
-with history" read differently.
+One section per profile. The header is the profile as a chip, then — in
+fixed-width cells so the columns line up across clusters — whether the
+ControlMaster is open, which queue backend the host resolved to, and the host
+and directory. Under it, the host's tmux sessions (`rcc run --detach`) and a
+table of its queue (`rcc q` — the built-in dispatcher, or Slurm when the host
+has `sbatch`) in the same columns `rcc q ps` uses: `ID`, `STATE`, `NAME`,
+`GPUS`, plus `EXIT` once a row has an exit code and `AFTER` once a row depends
+on another; widths grow to fit the names. Finished jobs — done, cancelled or
+failed — are left out unless `-l`; a dispatcher host then notes how many there
+are, so "idle" and "idle but with history" read differently.
+
+On a terminal the chip carries a background color — one per host, the same on
+every run, from the ANSI-16 set so it follows your theme — `ssh closed` and
+errors are red, `running`/`pending`/`failed` are green/yellow/red, and the
+`-` cells, `nothing running` and the finished-count are dimmed. Piping or
+redirecting the output drops every escape code (the layout, brackets
+included, is what you see above); `NO_COLOR=1` drops the color, `rcc --no-color`
+drops everything.
 
 `JOB` is the id `rcc logs` takes (next section): every launch this project made
 is joined from the ledger onto the row with its host-local id (or, for a tmux

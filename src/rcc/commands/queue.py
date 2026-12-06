@@ -19,8 +19,9 @@ import json
 from pathlib import Path
 
 import typer
+from rich.text import Text
 
-from rcc import ledger, queue, slurm_queue, ssh
+from rcc import ledger, queue, slurm_queue, ssh, ui
 from rcc.config import Profile, resolve_profile_name
 from rcc.context import (
     HostOpt,
@@ -209,16 +210,21 @@ def ps(
     else:
         where = "dispatcher: not running"
     slots = payload.get("slots")
-    head = f"{resolved.host} · slots {slots} · {where}" if slots else f"{resolved.host} · {where}"
-    typer.echo(head)
+    # Same chip and spacing as `rcc ps`, so the two views read alike.
+    head = ui.chip(resolved.host, resolved.host)
+    head.append("  ")
+    if slots:
+        head.append(f"slots {slots}" + ("  " if where else ""))
+    head.append(where)
+    ui.print(head)
     rows = payload.get("jobs") or []
     for line in queue.job_table(rows, backend=merged):
-        typer.echo(line)
+        ui.print(line)
     if not rows:
-        typer.echo("Queue is empty.")
+        ui.print(Text("Queue is empty.", style="dim"))
     finished = int(payload.get("finished") or 0)
     if finished and not all_jobs:
-        typer.echo(f"{finished} finished (rcc q ps -l)")
+        ui.print(Text(f"{finished} finished (rcc q ps -l)", style="dim"))
 
 
 def _merged_ps(resolved: Profile, all_jobs: bool, limit: int | None = None) -> dict:

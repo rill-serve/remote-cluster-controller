@@ -20,7 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from rcc import bg, ledger, queue, slurm_queue
+from rich.text import Text
+
+from rcc import bg, ledger, queue, slurm_queue, ui
 from rcc.config import (
     Profile,
     find_rcc_dir,
@@ -163,49 +165,76 @@ def collect(
 # -------------------------------- render ----------------------------------- #
 
 
-def _header(status: ProfileStatus, default: str | None) -> str:
-    label = f"{status.profile} (default)" if status.profile == default else status.profile
-    bits = [
-        f"{label} · {status.host}:{status.remote_dir}",
-        f"ssh {'open' if status.ssh_open else 'closed'}",
-    ]
-    if status.backend:
-        bits.append(f"queue {status.backend}")
-    return " · ".join(bits)
+SSH_COL, QUEUE_COL = 10, 11  # "ssh closed", "queue slurm": the widest each cell gets
 
 
-def render(overview: Overview) -> str:
-    lines = [str(overview.project)]
+def _header(status: ProfileStatus, default: str | None, *, chip_width: int) -> Text:
+    """One line per cluster: its chip, whether it answers, which queue, where.
+
+    Fixed-width cells keep the columns lined up across sections; ``(default)``
+    goes last so it does not push them out of line for one cluster only.
+    """
+    text = ui.chip(status.host, status.profile, width=chip_width)
+    text.append("  ")
+    ssh = "ssh open" if status.ssh_open else "ssh closed"
+    text.append(ssh, style="green" if status.ssh_open else "red")
+    text.append(" " * (SSH_COL - len(ssh)))  # the padding stays outside the colored span
+    text.append("  ")
+    text.append((f"queue {status.backend}" if status.backend else "").ljust(QUEUE_COL))
+    text.append(f"  {status.host}:{status.remote_dir}")
+    if status.profile == default:
+        text.append("  (default)", style="dim")
+    return text
+
+
+def render_text(overview: Overview) -> Text:
+    """The view as styled text for a terminal (see :mod:`rcc.ui`)."""
+    out = Text()
+
+    def line(part: Text | str = "") -> None:
+        if out.plain:
+            out.append("\n")
+        if isinstance(part, Text):
+            out.append_text(part)
+        else:
+            out.append(part)
+
+    line(str(overview.project))
     if not overview.profiles:
-        lines.append("no profiles configured")
+        line("no profiles configured")
     tokens = overview.tokens
+    chip_width = max((len(status.profile) for status in overview.profiles), default=0)
     for status in overview.profiles:
-        lines.append("")
-        lines.append(_header(status, overview.default))
+        line()
+        line(_header(status, overview.default, chip_width=chip_width))
         for error in status.errors:
-            lines.append(f"  ! {error}")
+            line(Text(f"  ! {error}", style="red"))
         for s in status.sessions:
             job = f"  job {tokens.for_session(status.profile, s.name)}" if tokens else ""
-            lines.append(f"  tmux   {s.name:<26} created {s.created}  attached {s.attached}" + job)
+            line(
+                Text("  tmux", style="dim")
+                + Text(f"   {s.name:<26} created {s.created}  attached {s.attached}{job}")
+            )
         job_ids = (
             [tokens.for_job(status.profile, row.get("id")) for row in status.jobs]
             if tokens
             else None
         )
-        for line in queue.job_table(status.jobs, tokens=job_ids):
-            lines.append(f"  {line}")
+        for row_line in queue.job_table(status.jobs, tokens=job_ids):
+            line(Text("  ") + row_line)
+        if status.empty:
+            line(Text("  nothing running", style="dim"))
         # Finished rows are in the table with -l; otherwise say how many went
         # unlisted, so "idle" and "idle but with history" look different.
-        hint = (
-            f"{status.finished} finished (rcc ps -l)"
-            if status.finished and not overview.all_jobs
-            else ""
-        )
-        if status.empty:
-            lines.append("  nothing running" + (f" · {hint}" if hint else ""))
-        elif hint:
-            lines.append(f"  {hint}")
-    return "\n".join(lines)
+        if status.finished and not overview.all_jobs:
+            line(Text(f"  {status.finished} finished (rcc ps -l)", style="dim"))
+    out.rstrip()  # Text.rstrip is in place
+    return out
+
+
+def render(overview: Overview) -> str:
+    """The view as plain text: what a terminal shows without the styling."""
+    return render_text(overview).plain
 
 
 def to_json(overview: Overview) -> dict[str, Any]:
@@ -222,6 +251,7 @@ __all__ = [
     "collect",
     "probe",
     "render",
+    "render_text",
     "targets",
     "to_json",
 ]

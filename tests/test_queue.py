@@ -766,11 +766,10 @@ def test_queue_ps_prints_the_table(rcc_project: Path, monkeypatch):
     result = runner.invoke(app, ["queue", "ps"])
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
-    assert lines[0].split(" · ") == [
-        "alpha.example.com",
-        "slots 2",
-        "dispatcher pid 42 since 2026-01-01T00:00:00+00:00",
-    ]
+    assert (
+        lines[0]
+        == "[ alpha.example.com ]  slots 2  dispatcher pid 42 since 2026-01-01T00:00:00+00:00"
+    )
     assert lines[1].split() == ["ID", "STATE", "NAME", "GPUS"]
     assert lines[2].split() == ["7", "running", "sweep", "0"]
 
@@ -810,7 +809,7 @@ def test_job_table_aligns_columns_and_adapts_them_to_the_rows():
         },
         {"id": 4000001, "name": "b", "state": "pending", "gpus": [2, 3], "after": [1]},
     ]
-    lines = queue.job_table(rows)
+    lines = [line.plain for line in queue.job_table(rows)]
     # No exit code anywhere -> no EXIT column; one dependency -> AFTER. A name
     # longer than the old fixed 26 widens NAME for every row, not just its own.
     assert lines == [
@@ -835,13 +834,18 @@ def test_job_table_adds_exit_and_backend_columns_and_error_lines_when_present():
         {"id": 2, "name": "b", "state": "done", "gpus": None, "exit_code": 0, "backend": "slurm"},
     ]
     lines = queue.job_table(rows, backend=True)
-    assert [line.split() for line in lines] == [
+    assert [line.plain.split() for line in lines] == [
         ["ID", "STATE", "NAME", "BACKEND", "GPUS", "EXIT"],
         ["1", "failed", "a", "ssh", "-", "2"],
         ["!", "python3:", "not", "found"],
         ["2", "done", "b", "slurm", "-", "0"],
     ]
-    assert lines[2].index("!") == lines[0].index("STATE")  # indented past the ID column
+    assert lines[2].plain.index("!") == lines[0].plain.index("STATE")  # indented past the ID column
+    styled = {(line.plain[s.start : s.end], s.style) for line in lines for s in line.spans}
+    assert ("ID", "bold") in styled  # titles
+    assert ("failed", "red") in styled  # STATE colors as in `rcc ps`
+    assert ("-", "dim") in styled  # n/a cells recede
+    assert lines[2].style == "red"  # the error line is red as a whole
 
 
 def test_job_table_is_empty_for_no_rows():
@@ -854,11 +858,13 @@ def test_job_table_adds_a_job_column_for_rows_rcc_launched():
         {"id": 2, "name": "b", "state": "pending"},  # someone else's, or predating the ledger
     ]
     lines = queue.job_table(rows, tokens=["aaaa0001", None])
-    assert lines[0].split() == ["ID", "JOB", "STATE", "NAME", "GPUS"]
-    assert lines[1].split() == ["1", "aaaa0001", "running", "a", "-"]
-    assert lines[2].split() == ["2", "-", "pending", "b", "-"]
+    assert lines[0].plain.split() == ["ID", "JOB", "STATE", "NAME", "GPUS"]
+    assert lines[1].plain.split() == ["1", "aaaa0001", "running", "a", "-"]
+    assert lines[2].plain.split() == ["2", "-", "pending", "b", "-"]
     # nothing launched by rcc: no column at all, same as without tokens
-    assert queue.job_table(rows, tokens=[None, None]) == queue.job_table(rows)
+    assert [line.plain for line in queue.job_table(rows, tokens=[None, None])] == [
+        line.plain for line in queue.job_table(rows)
+    ]
 
 
 def test_dispatcher_wrapper_defaults_python_unbuffered_under_the_jobs_env(root: str):

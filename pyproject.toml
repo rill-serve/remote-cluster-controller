@@ -9,6 +9,7 @@ authors = [{ name = "xyao" }]
 dependencies = [
     "typer>=0.12",
     "paramiko>=3.4",
+    "rich>=13.8",  # ps / q ps styling; typer already requires it, rcc imports it directly
 ]
 
 [project.scripts]

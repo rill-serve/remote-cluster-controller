@@ -5,7 +5,7 @@ from pathlib import Path
 
 import typer
 
-from rcc import overview
+from rcc import overview, ui
 from rcc.context import merge_cli_overrides
 
 
@@ -38,4 +38,4 @@ def ps(
     if json_output:
         typer.echo(json.dumps(overview.to_json(result), indent=2, sort_keys=True))
         return
-    typer.echo(overview.render(result))
+    ui.print(overview.render_text(result))

@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
-from rcc import bg, ledger, overview
+from rcc import bg, ledger, overview, ui
 from rcc.cli import app
 from rcc.config import Profile, project_profile_names
 from rcc.errors import ConfigError, RemoteError
@@ -284,7 +284,10 @@ def test_render_sections_per_profile_with_a_default_marker():
     text = overview.render(_sample())
     lines = text.splitlines()
     assert lines[0] == "/p"
-    assert "a (default) · h1:/srv/a · ssh open · queue ssh" in lines
+    # A chip for the cluster, then fixed-width cells so the columns line up
+    # across sections; (default) goes last so it does not push them out of line.
+    assert lines[2] == "[ a ]  ssh open    queue ssh    h1:/srv/a  (default)"
+    assert lines[-2] == "[ b ]  ssh closed               h2:/srv/b"
     assert (
         "  tmux   sweep                      created Tue Dec  3 10:00:00 2026  attached 0" in lines
     )
@@ -300,8 +303,24 @@ def test_render_sections_per_profile_with_a_default_marker():
         row = next(line for line in lines if line.split()[:1] == [jid])
         assert row[header.index("NAME") :].startswith(parts[2])
         assert row[header.index("AFTER") :].strip() == parts[-1]
-    assert "b · h2:/srv/b · ssh closed" in lines
     assert "  ! SSH authentication or connection failed" in lines
+
+
+def test_render_text_styles_the_chip_the_ssh_state_and_the_errors():
+    text = overview.render_text(_sample())
+    spans = {(text.plain[s.start : s.end], s.style) for s in text.spans}
+    # the chip's name carries its host's color; the brackets around it do not
+    assert (" a ", ui.chip_style("h1")) in spans
+    assert (" b ", ui.chip_style("h2")) in spans
+    assert ("ssh open", "green") in spans and ("ssh closed", "red") in spans
+    assert ("  ! SSH authentication or connection failed", "red") in spans
+    assert ("  (default)", "dim") in spans
+    assert ("running", "green") in spans and ("pending", "yellow") in spans  # job states
+    assert ui.chip_style("h1") in ui.CHIP_STYLES  # one of the known-good combos
+
+
+def test_render_text_is_what_render_strips():
+    assert overview.render_text(_sample()).plain == overview.render(_sample())
 
 
 def test_render_lists_finished_rows_with_l_and_otherwise_hints_at_them():
@@ -310,7 +329,10 @@ def test_render_lists_finished_rows_with_l_and_otherwise_hints_at_them():
         default=None,
         profiles=[overview.ProfileStatus("a", "h", "/x", finished=12)],
     )
-    assert overview.render(idle).splitlines()[-1] == "  nothing running · 12 finished (rcc ps -l)"
+    assert overview.render(idle).splitlines()[-2:] == [
+        "  nothing running",
+        "  12 finished (rcc ps -l)",
+    ]
 
     cancelled = {
         "id": 2,
@@ -375,7 +397,7 @@ def test_render_marks_idle_profiles():
         project=Path("/p"), default=None, profiles=[overview.ProfileStatus("a", "h", "/x")]
     )
     text = overview.render(result)
-    assert "a · h:/x · ssh closed" in text
+    assert "[ a ]  ssh closed               h:/x" in text
     assert text.rstrip().endswith("nothing running")
 
 
@@ -417,8 +439,11 @@ def test_cli_ps_shows_every_project_profile(rcc_project: Path, monkeypatch):
     monkeypatch.setattr("rcc.overview.probe", _fake_probe)
     result = runner.invoke(app, ["ps"])
     assert result.exit_code == 0, result.output
-    assert "alpha (default) · alpha.example.com:/srv/alpha · ssh open · queue ssh" in result.output
-    assert "beta · beta.example.com:/srv/beta · ssh open · queue ssh" in result.output
+    assert (
+        "[ alpha ]  ssh open    queue ssh    alpha.example.com:/srv/alpha  (default)"
+        in result.output
+    )
+    assert "[ beta  ]  ssh open    queue ssh    beta.example.com:/srv/beta" in result.output
     assert "nothing running" in result.output  # alpha
     assert any(
         line.split() == ["ID", "STATE", "NAME", "GPUS"] for line in result.output.splitlines()

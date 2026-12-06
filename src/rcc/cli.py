@@ -25,6 +25,7 @@ from rcc.commands import shell as shell_cmd
 from rcc.commands import status as status_cmd
 from rcc.commands import tunnel as tunnel_cmd
 from rcc.commands import bg as bg_cmd
+from rcc import ui
 from rcc.context import CliOverrides, is_verbose, set_cli_overrides, set_verbose
 from rcc.errors import ConfigError, MissingDependencyError, RccError, RemoteError, UsageError
 
@@ -53,12 +54,19 @@ def _root(
     profile: str | None = typer.Option(None, "--profile", help="Default profile override"),
     host: str | None = typer.Option(None, "--host", help="Default host override"),
     remote_dir: str | None = typer.Option(None, "--remote-dir", help="Default remote dir override"),
+    no_color: bool = typer.Option(
+        False,
+        "--no-color",
+        help="No escape codes at all in ps / q ps (NO_COLOR in the environment drops only the color).",
+    ),
 ) -> None:
     # Mirror verbose into the context (issue #6) so deep calls (rsync) can stay
     # quiet by default and only open up under --verbose, without threading a
     # flag through every signature.
     set_verbose(verbose)
     set_cli_overrides(CliOverrides(profile=profile, host=host, remote_dir=remote_dir))
+    if no_color:
+        ui.set_no_color(True)
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, format="%(message)s")
 
 

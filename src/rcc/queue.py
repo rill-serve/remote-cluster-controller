@@ -28,7 +28,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from rcc import bg, gpu, ssh
+from rich.text import Text
+
+from rcc import bg, gpu, ssh, ui
 from rcc.config import QUEUE_BACKENDS, Profile, validate_gpu_lock
 from rcc.errors import RemoteError, UsageError
 from rcc.runplan import auto_name, resolve_docker_target, resolve_env
@@ -486,7 +488,7 @@ def log_path(profile: Profile, ref: str | int | None) -> str:
 
 def job_table(
     rows: list[dict[str, Any]], *, backend: bool = False, tokens: list[str | None] | None = None
-) -> list[str]:
+) -> list[Text]:
     """Render ``ps`` rows (either backend) as an aligned table with a header.
 
     Columns follow the data: EXIT appears once a row carries an exit code,
@@ -494,6 +496,9 @@ def job_table(
     cells, so a long job name no longer pushes its own row's GPUS/EXIT out of
     line. ``tokens`` (one per row, from the ledger) adds a JOB column for the
     rows rcc launched. A job's ``error`` (if any) is printed under its row.
+
+    Each line is :class:`rich.text.Text`: bold titles, STATE in the job-state
+    color, ``-`` dimmed, an error in red — all of which ``.plain`` drops.
     """
     if not rows:
         return []
@@ -520,16 +525,28 @@ def job_table(
         columns.append(("AFTER", after))
     widths = [max(len(title), *(len(cell) for cell in cells)) for title, cells in columns]
 
-    def line(cells: list[str]) -> str:
-        # IDs are numbers, so they line up on the right; the rest on the left.
-        return (
-            f"{cells[0]:>{widths[0]}}  "
-            + "  ".join(f"{cell:<{width}}" for cell, width in zip(cells[1:], widths[1:]))
-        ).rstrip()
+    def line(cells: list[str], *, header: bool = False) -> Text:
+        text = Text()
+        for index, (title, cell, width) in enumerate(zip((t for t, _ in columns), cells, widths)):
+            if index == 0:
+                text.append(" " * (width - len(cell)))  # IDs are numbers: right-aligned
+            elif index:
+                text.append("  ")
+            if header:
+                style = "bold"
+            elif title == "STATE":
+                style = ui.STATE_STYLES.get(cell)
+            else:
+                style = "dim" if cell == "-" else None
+            text.append(cell, style=style)
+            if index:
+                text.append(" " * (width - len(cell)))
+        text.rstrip()  # the last column's padding would otherwise trail
+        return text
 
-    lines = [line([title for title, _ in columns])]
+    lines = [line([title for title, _ in columns], header=True)]
     for index, row in enumerate(rows):
         lines.append(line([cells[index] for _, cells in columns]))
         if row.get("error"):
-            lines.append(f"{'':>{widths[0]}}  ! {row['error']}")
+            lines.append(Text(f"{'':>{widths[0]}}  ! {row['error']}", style="red"))
     return lines

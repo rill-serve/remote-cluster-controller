@@ -553,7 +553,7 @@ def test_q_ps_renders_the_slurm_view(monkeypatch: pytest.MonkeyPatch):
     )
     result = runner.invoke(app, ["q", "ps", "-b", "slurm"])
     assert result.exit_code == 0, result.output
-    assert "alpha.example.com · slurm" in result.output
+    assert "[ alpha.example.com ]  slurm" in result.output
     assert "BACKEND" not in result.output
     assert "any:2" in result.output
 

@@ -31,7 +31,10 @@ larger pieces are in the README (→ Design).
 - **`rcc ps`**: every profile the project configures, one view — tmux sessions from `run --detach`
   plus the queue (`q`, whichever backend the host resolves to) as an aligned table; finished jobs are
   left out unless `-l` (a line says how many). Hosts probed in parallel; an unreachable one is
-  reported in place instead of failing the view. `-l`, `--json`.
+  reported in place instead of failing the view. `-l`, `--json`. On a terminal each cluster is a
+  colored chip (stable per host), `ssh closed`/errors red, job states green/yellow/red, n/a cells
+  dim; a pipe drops every escape code, `NO_COLOR` the color, `rcc --no-color` everything. Same
+  styling in `q ps`.
 - **`rcc logs <job id> [-f]`**: every `run --detach`, `q add` and `job submit` gets an eight-character
   id unique across clusters, printed at launch, kept in the ledger and shown by `rcc ps`; `rcc logs`
   resolves it to the host and file and follows stdout+stderr until the job ends (id, unique prefix or
