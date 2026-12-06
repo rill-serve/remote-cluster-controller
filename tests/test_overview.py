@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 from typer.testing import CliRunner
 
-from rcc import bg, overview
+from rcc import bg, ledger, overview
 from rcc.cli import app
 from rcc.config import Profile, project_profile_names
 from rcc.errors import ConfigError, RemoteError
@@ -203,6 +203,21 @@ def test_collect_probes_concurrently_and_keeps_config_order(rcc_project: Path, m
     assert overview.collect(Path.cwd(), all_jobs=True).all_jobs is True
 
 
+def test_collect_indexes_the_project_ledger_for_the_job_ids(rcc_project: Path, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    (rcc_project / ".rcc" / "config.toml").write_text(TWO_PROFILES)
+    ledger.record(
+        rcc_project, {"kind": "detach", "profile": "beta", "name": "x", "job": "aaaa0001"}
+    )
+    monkeypatch.setattr(
+        "rcc.overview.probe",
+        lambda n, p, *, all_jobs=False: overview.ProfileStatus(n, p.host, p.remote_dir),
+    )
+    result = overview.collect(Path.cwd())
+    assert result.tokens is not None
+    assert result.tokens.for_session("beta", "x") == "aaaa0001"
+
+
 def test_collect_with_no_profiles_is_empty(tmp_path: Path, isolated_user_config: Path, monkeypatch):
     # A user config with profiles but none named by the project (and no project)
     # still yields the whole set; an explicitly unknown profile is a config error.
@@ -329,6 +344,30 @@ def test_render_keeps_the_hint_next_to_live_rows():
     lines = text.splitlines()
     assert lines[-1] == "  3 finished (rcc ps -l)"
     assert lines[-2].split() == ["4", "running", "n", "-"]
+
+
+def test_render_joins_the_ledgers_job_ids_onto_sessions_and_rows():
+    tokens = ledger.Tokens(by_id={("a", "7"): "aaaa0001"}, by_name={("a", "sweep"): "bbbb0002"})
+    status = overview.ProfileStatus(
+        "a",
+        "h1",
+        "/srv/a",
+        backend="ssh",
+        sessions=[bg.SessionInfo("sweep", "Tue", "0")],
+        jobs=[
+            {"id": 7, "name": "prep", "state": "running"},
+            {"id": 8, "name": "train", "state": "pending"},  # not launched by rcc
+        ],
+    )
+    lines = overview.render(
+        overview.Overview(project=Path("/p"), default="a", profiles=[status], tokens=tokens)
+    ).splitlines()
+    assert lines[3].endswith("attached 0  job bbbb0002")
+    header = next(line for line in lines if line.split()[:1] == ["ID"])
+    assert header.split() == ["ID", "JOB", "STATE", "NAME", "GPUS"]
+    rows = {line.split()[0]: line.split() for line in lines if line.split()[:1] in (["7"], ["8"])}
+    assert rows["7"] == ["7", "aaaa0001", "running", "prep", "-"]
+    assert rows["8"] == ["8", "-", "pending", "train", "-"]
 
 
 def test_render_marks_idle_profiles():

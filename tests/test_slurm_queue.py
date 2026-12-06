@@ -118,6 +118,8 @@ def test_wrap_script_exports_env_cds_and_execs():
     body = slurm_queue.wrap_script(spec())
     assert body.splitlines() == [
         "set -e",
+        # before the job's env, so an explicit PYTHONUNBUFFERED there wins
+        'export PYTHONUNBUFFERED="${PYTHONUNBUFFERED-1}"',
         "export A=1",
         "cd -- /srv/app/work",
         "exec python train.py",

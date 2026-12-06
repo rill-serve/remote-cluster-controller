@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from rcc import ledger
 from rcc.cli import app
-from rcc.errors import RemoteError
+from rcc.errors import ConfigError, RemoteError, UsageError
 from rcc.slurm import SubmitResult
 
 runner = CliRunner()
@@ -106,12 +106,13 @@ def test_render_is_a_table_with_one_row_per_launch(tmp_path: Path):
     text = ledger.render(entries, path=target)
     lines = text.splitlines()
     assert lines[0] == f"{target} — 3 entries"
-    assert lines[2].split() == ["TIME", "PROFILE", "KIND", "REF", "COMMAND"]
+    assert lines[2].split() == ["TIME", "PROFILE", "KIND", "JOB", "REF", "COMMAND"]
     assert lines[3].split() == [
         "2026-12-03",
         "10:00:00",
         "alpha",
         "detach",
+        "-",  # no job id on a hand-written line
         "sweep",
         "python",
         "t.py",
@@ -121,12 +122,24 @@ def test_render_is_a_table_with_one_row_per_launch(tmp_path: Path):
         "10:05:00",
         "alpha",
         "queue",
+        "-",
         "7",
         "prep",
         "python",
         "p.py",
     ]
-    assert lines[5].split() == ["2026-12-03", "11:00:00", "beta", "slurm", "524614", "job.sh"]
+    assert lines[5].split() == ["2026-12-03", "11:00:00", "beta", "slurm", "-", "524614", "job.sh"]
+
+
+def test_render_shows_the_job_id(rcc_project: Path):
+    ledger.record(
+        rcc_project, {"kind": "detach", "profile": "alpha", "name": "sweep", "job": "k7v3q9f2"}
+    )
+    target = rcc_project / ".rcc" / ledger.LEDGER
+    (row,) = ledger.read(target)
+    lines = ledger.render([row], path=target).splitlines()
+    assert lines[2].split() == ["TIME", "PROFILE", "KIND", "JOB", "REF", "COMMAND"]
+    assert lines[3].split()[4] == "k7v3q9f2"
 
 
 def test_render_singles_out_one_entry_and_mentions_an_empty_ledger(tmp_path: Path):
@@ -151,6 +164,7 @@ def test_run_detach_records_a_ledger_line(rcc_project: Path, monkeypatch):
     assert row["profile"] == "alpha"
     assert (row["host"], row["remote_dir"]) == ("alpha.example.com", "/srv/alpha")
     assert row["name"] == "sweep-1"  # the sanitized name tmux actually got
+    assert f"logs: rcc logs {row['job']} -f" in result.output  # the id, printed once
     assert row["command"] == ["python", "t.py"]
     assert row["cwd"] == "/srv/alpha"
     assert row["env"] == {"E": "1"}  # CLI env only; profile env lives in config.toml
@@ -251,6 +265,7 @@ def test_q_add_records_a_ledger_line(rcc_project: Path, monkeypatch):
     assert row["kind"] == "queue" and row["backend"] == "ssh"
     assert row["profile"] == "alpha"
     assert row["id"] == 3 and row["name"] == "sweep-1"
+    assert f"logs: rcc logs {row['job']} -f   wait: rcc q wait 3" in result.output
     assert row["command"] == ["python", "t.py"]
     assert row["after"] == ["prep"]
     assert row["env"] == {"E": "1"}
@@ -288,6 +303,7 @@ def test_job_submit_records_the_job_id(rcc_project: Path, monkeypatch):
     assert result.exit_code == 0, result.output
     (row,) = entries_of(rcc_project)
     assert row["kind"] == "slurm" and row["id"] == "524614"
+    assert f"logs: rcc logs {row['job']} -f" in result.output
     assert row["command"] == ["train.sh"]
     assert row["env"] == {"EPOCHS": "10"}
     assert row["dependency"] == "afterok:1"
@@ -328,6 +344,8 @@ def test_job_submit_retry_on_preempt_records_every_attempt(rcc_project: Path, mo
     rows = entries_of(rcc_project)
     assert [row["id"] for row in rows] == ["900", "901"]  # one line per JOBID
     assert all(row["retry_on_preempt"] == 1 for row in rows)
+    assert len({row["job"] for row in rows}) == 1  # ...but one id to follow
+    assert f"logs: rcc logs {rows[0]['job']} -f" in result.output
     assert seen == ["900", "901"]
 
 
@@ -385,3 +403,84 @@ def test_cli_ledger_outside_a_project_is_a_config_error(tmp_path: Path, monkeypa
     result = runner.invoke(app, ["ledger"])
     assert result.exit_code == 2
     assert "no .rcc/" in result.output
+
+
+# ------------------------------- job ids ----------------------------------- #
+
+
+def test_new_id_is_short_lowercase_and_free_of_lookalikes():
+    seen = {ledger.new_id() for _ in range(200)}
+    assert all(len(job) == ledger.ID_LENGTH for job in seen)
+    assert all(job == job.lower() and job.isalnum() for job in seen)
+    assert not any(set("ilou") & set(job) for job in seen)
+    assert len(seen) == 200  # 40 random bits: no collision in a sample this size
+
+
+def test_record_mints_a_job_id_unless_the_caller_brings_one(rcc_project: Path):
+    ledger.record(rcc_project, {"kind": "detach", "profile": "alpha", "name": "a"})
+    ledger.record(
+        rcc_project, {"kind": "detach", "profile": "alpha", "name": "b", "job": "given00ab"}
+    )
+    first, second = entries_of(rcc_project)
+    assert len(first["job"]) == ledger.ID_LENGTH
+    assert second["job"] == "given00ab"
+
+
+def test_resolve_by_id_prefix_last_and_profile(rcc_project: Path):
+    for kind, name, profile, job in (
+        ("detach", "a", "alpha", "abcd0001"),
+        ("queue", "b", "alpha", "abcd0002"),
+        ("slurm", None, "beta", "zzzz0003"),
+    ):
+        entry = {"kind": kind, "profile": profile, "job": job}
+        if name:
+            entry["name"] = name
+        ledger.record(rcc_project, entry)
+    assert ledger.resolve(rcc_project, "zzzz0003")["kind"] == "slurm"
+    assert ledger.resolve(rcc_project, "ZZZZ0003")["kind"] == "slurm"  # typed in caps
+    assert ledger.resolve(rcc_project, "zz")["job"] == "zzzz0003"  # a unique prefix
+    assert ledger.resolve(rcc_project, "last")["job"] == "zzzz0003"
+    assert ledger.resolve(rcc_project, "last", profile="alpha")["job"] == "abcd0002"
+    with pytest.raises(UsageError, match="ambiguous: abcd0001, abcd0002"):
+        ledger.resolve(rcc_project, "ab")
+    with pytest.raises(UsageError, match="no launch with job id 'nope'"):
+        ledger.resolve(rcc_project, "nope")
+    with pytest.raises(UsageError, match="no launches recorded yet for profile 'gamma'"):
+        ledger.resolve(rcc_project, "last", profile="gamma")
+
+
+def test_resolve_prefers_the_newest_attempt_under_one_id(rcc_project: Path):
+    for job_id in ("900", "901"):
+        ledger.record(
+            rcc_project, {"kind": "slurm", "profile": "alpha", "id": job_id, "job": "retry0001"}
+        )
+    assert ledger.resolve(rcc_project, "retry0001")["id"] == "901"
+
+
+def test_resolve_outside_a_project_is_a_config_error(tmp_path: Path):
+    with pytest.raises(ConfigError, match="no .rcc/"):
+        ledger.resolve(tmp_path, "last")
+
+
+def test_index_joins_what_ps_rows_know_to_the_job_id(rcc_project: Path):
+    ledger.record(
+        rcc_project, {"kind": "detach", "profile": "alpha", "name": "sweep", "job": "aaaa0001"}
+    )
+    ledger.record(
+        rcc_project,
+        {"kind": "queue", "profile": "alpha", "id": 7, "name": "prep", "job": "aaaa0002"},
+    )
+    ledger.record(
+        rcc_project, {"kind": "slurm", "profile": "beta", "id": "524614", "job": "aaaa0003"}
+    )
+    # the same name launched again later: the newer id wins
+    ledger.record(
+        rcc_project, {"kind": "detach", "profile": "alpha", "name": "sweep", "job": "bbbb0004"}
+    )
+    tokens = ledger.index(ledger.read(rcc_project / ".rcc" / ledger.LEDGER))
+    assert tokens.for_session("alpha", "sweep") == "bbbb0004"
+    assert tokens.for_job("alpha", 7) == "aaaa0002"
+    assert tokens.for_job("beta", "524614") == "aaaa0003"  # a Slurm JOBID is a str in the ledger
+    assert tokens.for_job("alpha", 8) is None
+    assert tokens.for_session("beta", "sweep") is None  # per profile, not global
+    assert tokens.for_job("alpha", "7") == tokens.for_job("alpha", 7)  # id type agnostic

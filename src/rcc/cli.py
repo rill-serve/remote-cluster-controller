@@ -15,6 +15,7 @@ from rcc.commands import gpus as gpus_cmd
 from rcc.commands import init as init_cmd
 from rcc.commands import job as job_cmd
 from rcc.commands import ledger as ledger_cmd
+from rcc.commands import logs as logs_cmd
 from rcc.commands import pull as pull_cmd
 from rcc.commands import push as push_cmd
 from rcc.commands import ps as ps_cmd
@@ -107,6 +108,7 @@ app.command(
 app.command(name="shell")(_wrap(shell_cmd.shell))
 app.command(name="status")(_wrap(status_cmd.status))
 app.command(name="ps")(_wrap(ps_cmd.ps))
+app.command(name="logs")(_wrap(logs_cmd.logs))
 app.command(name="ledger")(_wrap(ledger_cmd.show))
 app.command(name="close")(_wrap(close_cmd.close))
 app.command(name="config")(_wrap(config_cmd.config))

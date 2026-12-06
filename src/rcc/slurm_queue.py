@@ -217,7 +217,9 @@ def command_shell(command: list[str], *, docker_gpus: bool) -> str:
 
 def wrap_script(spec: dict[str, object]) -> str:
     """The batch script body: env, working directory, then the command."""
-    lines = ["set -e"]
+    # PYTHONUNBUFFERED defaults on before the job's env, so the job can override
+    # (same reason as rcc.bg: a teed Python would otherwise lump its stdout).
+    lines = ["set -e", 'export PYTHONUNBUFFERED="${PYTHONUNBUFFERED-1}"']
     for key, value in (spec.get("env") or {}).items():
         lines.append(f"export {key}={shlex.quote(str(value))}")
     if spec.get("cwd"):

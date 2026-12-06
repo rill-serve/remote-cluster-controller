@@ -106,6 +106,9 @@ def submit(
         "requeue": True if requeue else False if no_requeue else spec.requeue,
         "signal": signal if signal is not None else spec.signal,
     }
+    # One id for the whole launch: each --retry-on-preempt attempt is a new
+    # Slurm job, but the same thing to follow.
+    job = ledger.new_id()
     entry = _ledger_entry(
         resolved,
         script,
@@ -116,6 +119,7 @@ def submit(
         host=host,
         remote_dir=remote_dir,
     )
+    entry["job"] = job
     if retry_on_preempt:
         code = slurm.submit_with_retry(
             resolved,
@@ -127,11 +131,13 @@ def submit(
             on_submit=lambda job_id: ledger.record(Path.cwd(), {**entry, "id": job_id}),
             **submit_kw,
         )
+        typer.echo(f"  logs: rcc logs {job} -f")
     else:
         submitted = slurm.submit_result(resolved, script, env, wait=wait, **submit_kw)
         code = submitted.exit_code
         if code == 0 or wait:  # a --wait job ran even when it exited non-zero
             ledger.record(Path.cwd(), {**entry, "id": submitted.job_id})
+            typer.echo(f"  logs: rcc logs {job} -f")
     # 125 from the retry loop means the retries ran out. Without --retry-on-preempt
     # a 125 is just the job's own exit code (sbatch --wait propagates it) and
     # must not be misreported as a preemption.

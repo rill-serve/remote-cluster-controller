@@ -80,6 +80,16 @@ def test_start_script_argv_keeps_snippet_verbatim():
     assert "( set -euo pipefail; a && b | grep x )" in inner
 
 
+def test_wrapper_defaults_python_unbuffered_but_the_env_wins():
+    inner = bg.start_argv(make_profile(), "s", ["python", "x.py"], env={"PYTHONUNBUFFERED": "0"})[
+        -1
+    ]
+    default = 'export PYTHONUNBUFFERED="${PYTHONUNBUFFERED-1}";'
+    assert default in inner  # only when unset: a user's value, even empty, is kept
+    assert inner.index(default) < inner.index("export PYTHONUNBUFFERED=0;")  # --env overrides
+    assert "${PYTHONUNBUFFERED-1}" in default  # `-`, not `:=`: an empty value is respected too
+
+
 # ------------------------------- list/parse --------------------------------- #
 
 

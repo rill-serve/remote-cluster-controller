@@ -111,9 +111,13 @@ def _start_argv(profile: Profile, name: str, cmd_str: str, *, env, cwd) -> list[
     # pipefail inside a subshell whose stdout+stderr are teed to the log file,
     # then unconditionally record the command's exit code (PIPESTATUS[0]) to
     # the status file. tmux runs this detached, so rcc returns at once.
+    # PYTHONUNBUFFERED defaults on (before the user's exports, so --env wins):
+    # with stdout a pipe, Python would block-buffer it and `rcc logs -f` would
+    # see stdout in 8 KB lumps, out of step with the line-buffered stderr.
     inner = (
         "set -o pipefail; "
         f"mkdir -p -- {logdir}; "
+        'export PYTHONUNBUFFERED="${PYTHONUNBUFFERED-1}"; '
         f"{exports}"
         f"cd -- {work}; "
         f"( set -euo pipefail; {cmd_str} ) 2>&1 | tee -- {logp}; "

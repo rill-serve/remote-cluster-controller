@@ -29,6 +29,7 @@ rcc run --docker -- python train.py   # run through the profile's remote Docker 
 rcc shell
 rcc pull jobs/results/                 # fetch just that subtree (bypasses rccignore)
 rcc ps                                 # what each configured cluster is running, one view
+rcc logs k7v3q9f2 -f                   # follow a launch's output by its job id, whichever host
 rcc ledger                             # what this project launched where, so far
 rcc status
 rcc close
@@ -351,6 +352,7 @@ so it survives disconnects:
 rcc run --detach --name sweep -- python train.py   # launch in a tmux session
 rcc bg ps                                          # list rcc-launched sessions
 rcc bg logs sweep -f                               # tail the captured log
+rcc logs k7v3q9f2 -f                    # the same log by job id (see "rcc logs" below)
 rcc bg attach sweep                                # attach to the live session
 rcc bg wait sweep                                  # block until it exits (exit code)
 rcc bg stop sweep                                  # kill it
@@ -470,7 +472,7 @@ What changes, and why:
 - `add` builds an `sbatch --wrap` job: env exports, `cd`, then `exec <argv>`, so
   the batch exit status is your command's, which is what `sacct`'s `ExitCode`
   reports back through `q wait`. `--output`/`--error` point at
-  `.rcc-runs/<name>.log`, so `q logs`, `rcc bg logs` and `rcc pull` keep working.
+  `.rcc-runs/<name>.log`, so `rcc logs`, `q logs` and `rcc pull` keep working.
 - The profile's `[slurm]` table (partition, qos, requeue, signal) applies to queue
   tasks exactly as to `job submit`; `queue_sbatch_options` (time, account,
   constraint, ...) is appended after it and wins per option — rcc does not grow a
@@ -671,10 +673,10 @@ $ rcc ps
 /home/me/rill
 
 beverin (default) · beverin.example.com:/scratch/rill · ssh open · queue ssh
-  tmux   sweep-1733000000           created Tue Dec  3 10:00:00 2026  attached 0
-  ID  STATE    NAME   GPUS   AFTER
-   7  running  prep   -      -
-   8  pending  train  any:2  7
+  tmux   sweep-1733000000           created Tue Dec  3 10:00:00 2026  attached 0  job zz9wxy2k
+  ID  JOB       STATE    NAME   GPUS   AFTER
+   7  -         running  prep   -      -
+   8  k7v3q9f2  pending  train  any:2  7
   3 finished (rcc ps -l)
 
 alps · alps.example.com:/users/me/rill · ssh open · queue slurm
@@ -695,6 +697,11 @@ has an exit code and `AFTER` once a row depends on another; widths grow to fit
 the names. Finished jobs — done, cancelled or failed — are left out unless
 `-l`; a dispatcher host then notes how many there are, so "idle" and "idle but
 with history" read differently.
+
+`JOB` is the id `rcc logs` takes (next section): every launch this project made
+is joined from the ledger onto the row with its host-local id (or, for a tmux
+session, its name); `-` means the row was not launched from here, or predates
+the ledger.
 
 How it behaves when things go wrong:
 
@@ -717,6 +724,42 @@ else.
 ssh_open, backend, sessions: [{name, created, attached}], jobs: [...the q ps
 rows...], finished, errors: [...]}]}`.
 
+### `rcc logs`: a launch's output by its job id
+
+A dispatcher's job id, a Slurm JOBID and a tmux session name are each only
+meaningful on one host, and each had its own verb. So every launch — `run
+--detach`, `q add`, `job submit` — gets an eight-character id minted on the
+laptop (`k7v3q9f2`; Crockford base32, no `i/l/o/u` to tell apart), printed at
+launch, recorded in the ledger and shown by `rcc ps`:
+
+```bash
+rcc logs k7v3q9f2          # the last 200 lines (stdout and stderr, as they were written)
+rcc logs k7v3q9f2 -f       # follow until the job ends
+rcc logs k7v3 -f           # a unique prefix is enough
+rcc logs last -f           # the newest launch (add --profile to pick a host's)
+```
+
+The id is resolved from the ledger to the profile, the `remote_dir` the launch
+used and the log file; then the follow that launch path already has does the
+work. `-f` ends when the job does: for a detached run or dispatcher job when
+`.rcc-runs/<name>.status` appears, for a Slurm job when `sacct` reports a
+terminal state *and* the log has stopped growing (a shared filesystem can lag
+the compute node by tens of seconds). A log that does not exist yet is waited
+for, not failed on — `rcc logs -f` right after `q add` is the intended use.
+
+Two things it does not reach: a `job submit` whose script names its own log
+file with `#SBATCH -o` (`rcc job tail <JOBID> --file ...` still does), and a
+launch that is not in *this project's* ledger — the ids are local to the
+directory that launched them, which is also what keeps them unique across
+clusters without any coordination.
+
+Output is as the program wrote it. Python block-buffers stdout when it is not
+a terminal, which would show up here as stdout arriving in 8 KB lumps, out of
+step with line-buffered stderr — so the `run --detach` and `q add` wrappers set
+`PYTHONUNBUFFERED=1` unless the environment already sets it (`--env
+PYTHONUNBUFFERED=0` turns it back off). Inside Docker the variable does not
+cross into the container; pass `--docker-env PYTHONUNBUFFERED=1` there.
+
 ### `rcc ledger`: what this project launched where
 
 Every `rcc run --detach`, `rcc q add` and `rcc job submit` appends one JSON
@@ -736,16 +779,17 @@ rcc ledger --json
 $ rcc ledger
 /home/me/rill/.rcc/ledger.jsonl — 3 entries
 
-TIME                PROFILE      KIND    REF          COMMAND
-2026-12-03 10:00:00 beverin      detach  train-1733   python train.py --epochs 10
-2026-12-03 10:05:00 beverin      queue   7 eval       python eval.py
-2026-12-03 11:00:00 alps         slurm   524614       ablate.sh
+TIME                PROFILE      KIND    JOB        REF                    COMMAND
+2026-12-03 10:00:00 beverin      detach  zz9wxy2k   train-1733             python train.py --epochs 10
+2026-12-03 10:05:00 beverin      queue   k7v3q9f2   7 eval                 python eval.py
+2026-12-03 11:00:00 alps         slurm   d4h2k7v3   524614                 ablate.sh
 ```
 
 What a line holds, per kind:
 
 | Field | `detach` | `queue` | `slurm` |
 |---|---|---|---|
+| `job` | the cross-cluster id `rcc logs` takes (same for every `--retry-on-preempt` attempt) | same | same |
 | `profile`, `host`, `remote_dir` | the resolved profile | same | same |
 | `name` | the sanitized tmux name | the job name | — |
 | `id` | — | queue id | JOBID (`null` under `--wait`, which streams) |
@@ -759,7 +803,8 @@ What a line holds, per kind:
 
 Profile `[env]` is not copied — it lives in `config.toml`. With
 `job submit --retry-on-preempt`, every attempt is its own job with its own
-JOBID, and each gets a line.
+JOBID, and each gets a line — all under the one `job` id, so `rcc logs` follows
+the newest attempt.
 
 Writing is best-effort: by the time the line is written the task is already
 running remotely, so a failed write is logged, never raised. A launch rcc could

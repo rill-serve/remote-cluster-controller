@@ -195,9 +195,11 @@ def run(
     )
     session = execute(plan)
     if session is not None:
+        job = ledger.new_id()
         _record_detached(
             plan,
             session,
+            job=job,
             profile_name=resolve_profile_name(
                 Path.cwd(),
                 profile_name=merge_cli_overrides(
@@ -205,9 +207,10 @@ def run(
                 ).profile,
             ),
         )
+        typer.echo(f"  logs: rcc logs {job} -f")
 
 
-def _record_detached(plan: RunPlan, session: str, *, profile_name: str) -> None:
+def _record_detached(plan: RunPlan, session: str, *, job: str, profile_name: str) -> None:
     """One ledger line per launch: what went out, to which profile and host.
 
     Only the ``--env`` flags are recorded (not ``--env-file``'s contents, which
@@ -218,6 +221,7 @@ def _record_detached(plan: RunPlan, session: str, *, profile_name: str) -> None:
         Path.cwd(),
         {
             "kind": "detach",
+            "job": job,
             "profile": profile_name,
             "host": profile.host,
             "remote_dir": profile.remote_dir,
@@ -249,7 +253,7 @@ def execute(plan: RunPlan) -> str | None:
         )
         typer.echo(
             f"Launched detached run {final!r} on {profile.host}. "
-            f"Logs: {bg.log_path(profile, final)}. Try: rcc bg logs {final} -f"
+            f"Logs: {bg.log_path(profile, final)}."
         )
         return final
     if plan.mode == TEE:

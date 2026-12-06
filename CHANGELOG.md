@@ -32,6 +32,11 @@ larger pieces are in the README (→ Design).
   plus the queue (`q`, whichever backend the host resolves to) as an aligned table; finished jobs are
   left out unless `-l` (a line says how many). Hosts probed in parallel; an unreachable one is
   reported in place instead of failing the view. `-l`, `--json`.
+- **`rcc logs <job id> [-f]`**: every `run --detach`, `q add` and `job submit` gets an eight-character
+  id unique across clusters, printed at launch, kept in the ledger and shown by `rcc ps`; `rcc logs`
+  resolves it to the host and file and follows stdout+stderr until the job ends (id, unique prefix or
+  `last`). The detach/queue wrappers default `PYTHONUNBUFFERED=1` so teed Python output is not
+  lumped.
 - **`rcc ledger`**: every `run --detach`, `q add` and `job submit` appends a line to
   `.rcc/ledger.jsonl` (time, profile, host, name/JOBID, command as typed, the flags that explain
   its fate; `--retry-on-preempt` records each attempt). `--tail`, `--profile`, `--json`. Writing is

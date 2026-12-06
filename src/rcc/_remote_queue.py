@@ -326,9 +326,11 @@ def _wrapper(root, job, command, env):
     work = shlex.quote(job.get("cwd") or root)
     # Same shape as rcc.bg: tee the run and record PIPESTATUS[0], so the exit
     # code reaches .rcc-runs/<name>.status even if the dispatcher dies.
+    # PYTHONUNBUFFERED defaults on before the job's env, so the job can override.
     return (
         "set -o pipefail; "
         f"mkdir -p -- {shlex.quote(os.path.dirname(log))}; "
+        'export PYTHONUNBUFFERED="${PYTHONUNBUFFERED-1}"; '
         f"{exports}"
         f"cd -- {work}; "
         f"( set -euo pipefail; {command} ) 2>&1 | tee -a -- {shlex.quote(log)}; "

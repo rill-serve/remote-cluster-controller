@@ -136,10 +136,12 @@ def add(
     result = target.add(resolved, plan.spec, after=list(after or []))
     if plan.backend == "ssh":
         queue.ensure_daemon(resolved, slots=resolved.queue_slots)
+    job = ledger.new_id()
     ledger.record(
         Path.cwd(),
         {
             "kind": "queue",
+            "job": job,
             "backend": plan.backend,
             "profile": resolve_profile_name(
                 Path.cwd(),
@@ -166,7 +168,7 @@ def add(
         dep = " after " + ", ".join(str(jid) for jid in result["after"])
     name = result.get("name") or plan.spec["name"]
     typer.echo(f"Queued {result['id']} ({name}) on {resolved.host} via {plan.backend}{dep}.")
-    typer.echo(f"  logs: rcc q logs {result['id']} -f   wait: rcc q wait {result['id']}")
+    typer.echo(f"  logs: rcc logs {job} -f   wait: rcc q wait {result['id']}")
 
 
 def ps(

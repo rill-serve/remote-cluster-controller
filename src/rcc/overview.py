@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from rcc import bg, queue, slurm_queue
+from rcc import bg, ledger, queue, slurm_queue
 from rcc.config import (
     Profile,
     find_rcc_dir,
@@ -62,6 +62,9 @@ class Overview:
     default: str | None
     profiles: list[ProfileStatus]
     all_jobs: bool = False
+    # Job ids from the project's ledger, joined onto the rows at render time
+    # so `rcc ps` shows the id `rcc logs` takes. None when there is no ledger.
+    tokens: ledger.Tokens | None = None
 
 
 # --------------------------------- scope ----------------------------------- #
@@ -150,7 +153,11 @@ def collect(
     with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(selected))) as pool:
         futures = [pool.submit(probe, n, p, all_jobs=all_jobs) for n, p in selected.items()]
         profiles = [future.result() for future in futures]
-    return Overview(project=project, default=default, profiles=profiles, all_jobs=all_jobs)
+    ledger_path = ledger.path(start)
+    tokens = ledger.index(ledger.read(ledger_path)) if ledger_path is not None else None
+    return Overview(
+        project=project, default=default, profiles=profiles, all_jobs=all_jobs, tokens=tokens
+    )
 
 
 # -------------------------------- render ----------------------------------- #
@@ -171,14 +178,21 @@ def render(overview: Overview) -> str:
     lines = [str(overview.project)]
     if not overview.profiles:
         lines.append("no profiles configured")
+    tokens = overview.tokens
     for status in overview.profiles:
         lines.append("")
         lines.append(_header(status, overview.default))
         for error in status.errors:
             lines.append(f"  ! {error}")
         for s in status.sessions:
-            lines.append(f"  tmux   {s.name:<26} created {s.created}  attached {s.attached}")
-        for line in queue.job_table(status.jobs):
+            job = f"  job {tokens.for_session(status.profile, s.name)}" if tokens else ""
+            lines.append(f"  tmux   {s.name:<26} created {s.created}  attached {s.attached}" + job)
+        job_ids = (
+            [tokens.for_job(status.profile, row.get("id")) for row in status.jobs]
+            if tokens
+            else None
+        )
+        for line in queue.job_table(status.jobs, tokens=job_ids):
             lines.append(f"  {line}")
         # Finished rows are in the table with -l; otherwise say how many went
         # unlisted, so "idle" and "idle but with history" look different.

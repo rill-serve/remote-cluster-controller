@@ -819,6 +819,24 @@ def test_job_table_is_empty_for_no_rows():
     assert queue.job_table([]) == []
 
 
+def test_job_table_adds_a_job_column_for_rows_rcc_launched():
+    rows = [
+        {"id": 1, "name": "a", "state": "running"},
+        {"id": 2, "name": "b", "state": "pending"},  # someone else's, or predating the ledger
+    ]
+    lines = queue.job_table(rows, tokens=["aaaa0001", None])
+    assert lines[0].split() == ["ID", "JOB", "STATE", "NAME", "GPUS"]
+    assert lines[1].split() == ["1", "aaaa0001", "running", "a", "-"]
+    assert lines[2].split() == ["2", "-", "pending", "b", "-"]
+    # nothing launched by rcc: no column at all, same as without tokens
+    assert queue.job_table(rows, tokens=[None, None]) == queue.job_table(rows)
+
+
+def test_dispatcher_wrapper_defaults_python_unbuffered_under_the_jobs_env(root: str):
+    wrapper = rq._wrapper(root, {"name": "a"}, "true", {"PYTHONUNBUFFERED": "0"})
+    assert wrapper.index('"${PYTHONUNBUFFERED-1}"') < wrapper.index("export PYTHONUNBUFFERED=0;")
+
+
 def test_client_wait_returns_the_exit_code(monkeypatch):
     monkeypatch.setattr(
         queue, "status", lambda _p, _ref: {"id": 1, "state": "done", "job": {"exit_code": 5}}

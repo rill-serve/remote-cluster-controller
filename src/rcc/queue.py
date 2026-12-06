@@ -484,20 +484,25 @@ def log_path(profile: Profile, ref: str | int | None) -> str:
 # -------------------------------- rendering -------------------------------- #
 
 
-def job_table(rows: list[dict[str, Any]], *, backend: bool = False) -> list[str]:
+def job_table(
+    rows: list[dict[str, Any]], *, backend: bool = False, tokens: list[str | None] | None = None
+) -> list[str]:
     """Render ``ps`` rows (either backend) as an aligned table with a header.
 
     Columns follow the data: EXIT appears once a row carries an exit code,
     AFTER once a row depends on another, and every width grows to fit its
     cells, so a long job name no longer pushes its own row's GPUS/EXIT out of
-    line. A job's ``error`` (if any) is printed under its row.
+    line. ``tokens`` (one per row, from the ledger) adds a JOB column for the
+    rows rcc launched. A job's ``error`` (if any) is printed under its row.
     """
     if not rows:
         return []
     ids = [str(row["id"]) for row in rows]
     after = [",".join(str(dep) for dep in row.get("after") or []) or "-" for row in rows]
-    columns: list[tuple[str, list[str]]] = [
-        ("ID", ids),
+    columns: list[tuple[str, list[str]]] = [("ID", ids)]
+    if tokens is not None and any(token for token in tokens):
+        columns.append(("JOB", [str(token or "-") for token in tokens]))
+    columns += [
         ("STATE", [str(row.get("state") or "-") for row in rows]),
         ("NAME", [str(row.get("name") or "-") for row in rows]),
     ]
