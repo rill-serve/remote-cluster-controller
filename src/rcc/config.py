@@ -61,6 +61,45 @@ class SlurmSpec:
 
 
 @dataclass(frozen=True)
+class PilotLimits:
+    """Per-partition job limits a pilot (and its auto-resubmit) must respect."""
+
+    max_running: int | None = None  # jobs of this user running in the partition at once
+    max_submitted: int | None = None  # jobs of this user queued in the partition (running+pending)
+    max_node_minutes: int | None = None  # nodes x walltime cap per job
+    max_time: str | None = None  # walltime cap per job
+
+
+@dataclass(frozen=True)
+class PilotSpec:
+    """Defaults for ``rcc pilot start`` and the dispatcher inside the allocation.
+
+    Every field can be overridden by a ``pilot start`` flag. ``spool`` must be on
+    a filesystem the login node and the compute nodes share, with cross-node
+    ``flock`` (Lustre ``-o flock``); it defaults to ``<remote_dir>/.rcc-pilot``.
+    """
+
+    spool: str | None = None
+    partition: str | None = None
+    account: str | None = None
+    nodes: int = 1
+    time: str = "1:00:00"
+    requeue: bool | None = None
+    gpus_per_node: int | None = None  # None: detected with nvidia-smi/rocm-smi in the allocation
+    slots_per_node: int = 4  # concurrent non-exclusive tasks per node
+    idle_timeout: int = 600  # seconds with nothing to run before the pilot exits
+    margin: int = 300  # seconds a task's --time must leave before the walltime
+    default_task_time: str = "1:00:00"  # assumed for tasks that declare no --time
+    resubmit: bool = False  # queue the next pilot on exit while runnable tasks remain
+    python: str = "python3"  # interpreter for the spool ops and the dispatcher
+    image_flag: str | None = None  # srun flag for --image, e.g. "--environment={image}"
+    visible_devices_env: str = "CUDA_VISIBLE_DEVICES"  # ROCR_VISIBLE_DEVICES on AMD
+    srun_options: tuple[str, ...] = ()
+    sbatch_options: tuple[str, ...] = ()
+    limits: dict[str, PilotLimits] = field(default_factory=dict)  # keyed by partition
+
+
+@dataclass(frozen=True)
 class Profile:
     host: str
     remote_dir: str
@@ -95,6 +134,8 @@ class Profile:
     # Extra sbatch options for the Slurm queue backend, appended after the
     # profile's [slurm] defaults and winning per option (partition, time, ...).
     queue_sbatch_options: tuple[str, ...] = ()
+    # Pilot-job queue (``rcc pilot`` / ``rcc q add --pilot``) defaults.
+    pilot: PilotSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +212,7 @@ def _parse_profile(
     tunnel = _parse_tunnel(path, name, body.get("tunnel"))
     docker = _parse_docker(path, name, body.get("docker"))
     slurm = _parse_slurm(path, name, body.get("slurm"))
+    pilot = _parse_pilot(path, name, body.get("pilot"))
     gpu_lock = body.get("gpu_lock")
     if gpu_lock is not None:
         try:
@@ -212,6 +254,7 @@ def _parse_profile(
         queue_slots=queue_slots,
         queue_backend=queue_backend,
         queue_sbatch_options=tuple(sbatch_options),
+        pilot=pilot,
         **optional,
     )
 
@@ -334,6 +377,74 @@ def _parse_slurm(path: Path, name: str, raw: Any) -> SlurmSpec | None:
         requeue=requeue,
         signal=_optional_string(path, name, raw, "slurm.signal"),
     )
+
+
+_PILOT_INT = {"nodes", "gpus_per_node", "slots_per_node", "idle_timeout", "margin"}
+_PILOT_STR = {
+    "spool",
+    "partition",
+    "account",
+    "time",
+    "default_task_time",
+    "python",
+    "image_flag",
+    "visible_devices_env",
+}
+_PILOT_BOOL = {"requeue", "resubmit"}
+_PILOT_LIST = {"srun_options", "sbatch_options"}
+_LIMIT_FIELDS = {"max_running", "max_submitted", "max_node_minutes", "max_time"}
+
+
+def _parse_pilot(path: Path, name: str, raw: Any) -> PilotSpec | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: profile '{name}' field 'pilot' must be a table")
+    known = _PILOT_INT | _PILOT_STR | _PILOT_BOOL | _PILOT_LIST | {"limits"}
+    unknown = sorted(set(raw) - known)
+    if unknown:
+        raise ConfigError(
+            f"{path}: profile '{name}' pilot has unknown field(s) {', '.join(unknown)}; "
+            f"supported: {', '.join(sorted(known))}"
+        )
+    values: dict[str, Any] = {}
+    for key, value in raw.items():
+        where = f"{path}: profile '{name}' pilot.{key}"
+        if key in _PILOT_INT:
+            if (
+                type(value) is not int
+                or value < 0
+                or (key in {"nodes", "slots_per_node"} and value < 1)
+            ):
+                raise ConfigError(f"{where} must be a positive integer")
+            values[key] = value
+        elif key in _PILOT_STR:
+            if not isinstance(value, str) or not value:
+                raise ConfigError(f"{where} must be a string")
+            values[key] = value
+        elif key in _PILOT_BOOL:
+            if not isinstance(value, bool):
+                raise ConfigError(f"{where} must be a boolean")
+            values[key] = value
+        elif key in _PILOT_LIST:
+            if not isinstance(value, list) or any(not isinstance(v, str) or not v for v in value):
+                raise ConfigError(f"{where} must be an array of strings")
+            values[key] = tuple(value)
+    limits_raw = raw.get("limits", {})
+    if not isinstance(limits_raw, dict):
+        raise ConfigError(f"{path}: profile '{name}' pilot.limits must be a table of partitions")
+    limits: dict[str, PilotLimits] = {}
+    for partition, body in limits_raw.items():
+        where = f"{path}: profile '{name}' pilot.limits.{partition}"
+        if not isinstance(body, dict) or set(body) - _LIMIT_FIELDS:
+            raise ConfigError(f"{where} must be a table of {', '.join(sorted(_LIMIT_FIELDS))}")
+        for key in ("max_running", "max_submitted", "max_node_minutes"):
+            if key in body and (type(body[key]) is not int or body[key] < 1):
+                raise ConfigError(f"{where}.{key} must be a positive integer")
+        if "max_time" in body and (not isinstance(body["max_time"], str) or not body["max_time"]):
+            raise ConfigError(f"{where}.max_time must be a string like '1:30:00'")
+        limits[partition] = PilotLimits(**body)
+    return PilotSpec(limits=limits, **values)
 
 
 def _optional_string(path: Path, name: str, raw: dict[str, Any], key: str) -> str | None:
@@ -596,6 +707,8 @@ def get_field(profile: Profile, key: str) -> str:
         return _nested_field("docker", profile.docker, sub)
     if key.startswith("slurm."):
         return _nested_field("slurm", profile.slurm, key[len("slurm.") :])
+    if key.startswith("pilot."):
+        return _nested_field("pilot", profile.pilot, key[len("pilot.") :])
     try:
         value = getattr(profile, key)
     except AttributeError as exc:

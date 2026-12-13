@@ -16,7 +16,7 @@ from typing import Any
 
 import typer
 
-from rcc import bg, ledger, queue, slurm_queue, ssh
+from rcc import bg, ledger, pilot, queue, slurm_queue, ssh
 from rcc.config import Profile, load_layered_config
 from rcc.context import ProfileOpt, merge_cli_overrides
 from rcc.errors import ConfigError, RemoteError
@@ -53,6 +53,8 @@ def _profile_for(entry: dict[str, Any]) -> Profile:
 
 def _tail(entry: dict[str, Any], profile: Profile, *, follow: bool) -> int:
     kind, name = entry.get("kind"), entry.get("name")
+    if kind == "pilot-task":
+        return pilot.logs(profile, str(entry.get("pilot")), entry.get("id"), follow=follow)
     if kind == "detach" or (kind == "queue" and _backend(entry, profile) == "ssh"):
         # The tmux and dispatcher wrappers both tee stdout+stderr into
         # .rcc-runs/<name>.log and write <name>.status when the command exits,

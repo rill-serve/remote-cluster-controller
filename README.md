@@ -497,6 +497,127 @@ What changes, and why:
   exiting the moment `sacct` says `COMPLETED` would drop a short job's whole
   output. Expect the follow to linger a few seconds past the exit.
 
+## Pilot jobs: one allocation, many agents' tasks (`rcc pilot`)
+
+When several people or agents share one cluster account, each `sbatch` waits in
+the Slurm queue on its own, and per-user caps turn one long job into a wall
+(one running job per user on some QOS; one running / two submitted and 90
+node-minutes on a debug partition). A **pilot** is a single allocation whose
+batch step runs rcc's dispatcher; everyone enqueues into the pilot's spool and
+the dispatcher runs the tasks back to back inside the allocation with
+`srun --overlap`.
+
+```bash
+rcc pilot start --profile alps --name main --nodes 2 --time 4:00:00   # one sbatch
+rcc q add --pilot main --owner agent-a --gpus 1 --time 20m -- python check.py
+rcc q add --pilot main --owner agent-b --exclusive --time 45m \
+    --preflight 'test -f model/config.json' --image /path/env.toml -- ./serve_bench.sh
+rcc q add --pilot main --owner agent-b --nodes 2 --exclusive --head --time 1h -- ./two_node.sh
+rcc q ps --pilot main [-l] [--json]       # queue: state, owner, attempt, where it runs
+rcc q logs --pilot main 3 -f              # the current attempt's stdout + stderr
+rcc q wait --pilot main 3                 # exit code is the task's
+rcc q stop --pilot main 3                 # cancel (queued: never runs; running: killed)
+rcc ledger --pilot main                   # every attempt: node, job, start/end, exit code
+rcc pilot status --name main              # Slurm state, dispatcher heartbeat, counts
+rcc pilot list                            # every pilot spool + pilot jobs in squeue
+rcc pilot stop --name main                # drain: finish running tasks, start none
+rcc pilot stop --name main --now          # scancel: running tasks go back to the queue
+```
+
+Tasks:
+
+- **Placement at dispatch.** `--nodes k` (default 1) and `--gpus g` (per node)
+  are resolved inside the allocation. A task runs as `srun --overlap
+  --nodes=k --ntasks=k --nodelist=<its nodes>`: one copy per node, or with
+  `--head` one copy on the first node, `RCC_TASK_NODES` listing all of them for
+  the task's own `srun --overlap -w`. A sub-node task gets its GPU indices
+  through `CUDA_VISIBLE_DEVICES` (set `pilot.visible_devices_env =
+  "ROCR_VISIBLE_DEVICES"` on AMD); a task without `--gpus` sees none.
+- **Exclusive vs shared.** `--exclusive` tasks (measured runs) own their nodes:
+  nothing else starts there while they run, and they start only on idle nodes.
+  Other tasks share a node up to `slots_per_node` at a time and pack onto busy
+  nodes so whole nodes stay free for the exclusive ones.
+- **Walltime fit.** A task declares `--time` (default `pilot.default_task_time`).
+  It starts only if `now + time + margin` fits before the pilot's end; otherwise
+  it waits for the next pilot. A task that runs past its time (plus a minute) is
+  killed and ends `timeout`.
+- **Fairness.** `--owner` (or `RCC_OWNER`) tags a task. Dispatch is FIFO within
+  an owner and round-robin across owners (the owner served longest ago goes
+  next), with interrupted tasks first. A task blocked on resources is not
+  starved by smaller ones: a later task may backfill only if it ends, by its
+  declared time, before any running task does.
+- **Hooks.** `--preflight CMD` runs once per attempt on the first node before
+  the measured command; a non-zero exit ends the task `failed-preflight` and
+  the measured command never runs. `--image` is passed to `srun` through the
+  profile's `pilot.image_flag` (`--environment={image}` for CSCS EDFs,
+  `--container-image={image}` for pyxis); `--env`/`--env-file` work as for
+  `rcc run`.
+- **Environment.** Each attempt sees `RCC_TASK_ID`, `RCC_TASK_NAME`,
+  `RCC_TASK_ATTEMPT` (1, 2, ... — make re-runs idempotent with it),
+  `RCC_TASK_OWNER`, `RCC_TASK_NODES`, `RCC_TASK_GPUS`, `RCC_TASK_OUT`,
+  `RCC_PILOT_JOB_ID`, `RCC_PILOT_SPOOL`.
+
+The pilot:
+
+- **One per profile and name.** `pilot start` refuses when `squeue` already has
+  `rcc-pilot-<name>` for this user, and checks the partition's limits from the
+  profile (`max_time`, `max_node_minutes`: refused, the job would pend forever;
+  `max_running`, `max_submitted` against this user's jobs in the partition:
+  refused unless `--force`).
+- **Ends on its own**: after `idle_timeout` seconds with nothing it could run,
+  when the queued tasks no longer fit the remaining walltime, when drained, or a
+  minute before the walltime (any task still running then is interrupted).
+- **Auto-resubmit** (`--resubmit` / `pilot.resubmit`): on a normal exit with
+  runnable tasks left, the pilot submits its successor with
+  `--dependency=afterany:<self>`, unless the partition's `max_running` /
+  `max_submitted` would be exceeded (counting this user's other jobs there; the
+  successor replaces the pilot, so it counts once). Tasks no pilot of this shape
+  could run never trigger it.
+- **Preemption / requeue.** On SIGTERM (preemption, `scontrol requeue`,
+  `scancel`) the dispatcher kills its running tasks and records them
+  *interrupted*: they go back to the head of the queue and run again as the
+  next attempt. A task whose runner had already recorded its exit code is
+  recorded finished instead, and a finished task is never dispatched again. A
+  dispatcher killed outright (SIGKILL) is cleaned up by the next one: open
+  attempts with an exit code are closed as finished, the rest as interrupted.
+  Submit with `--requeue` on preemptible partitions so Slurm brings the pilot
+  back.
+
+Profile (`[profiles.X.pilot]`; every key optional, flags of `pilot start` win):
+
+```toml
+[profiles.alps.pilot]
+spool = "/scratch/me/proj/.rcc-pilot"   # shared by login and compute nodes, with flock (Lustre -o flock)
+partition = "normal"
+account = "proj01"
+nodes = 1
+time = "4:00:00"
+requeue = true
+gpus_per_node = 4               # default: nvidia-smi / rocm-smi in the allocation
+slots_per_node = 4              # concurrent shared tasks per node
+idle_timeout = 600              # seconds
+margin = 300                    # seconds a task must leave before the walltime
+default_task_time = "1:00:00"   # for tasks without --time
+resubmit = false
+python = "python3"              # interpreter on the login and compute nodes
+image_flag = "--environment={image}"
+visible_devices_env = "CUDA_VISIBLE_DEVICES"
+srun_options = []               # appended to every task's srun
+sbatch_options = ["--exclusive", "--gres=gpu:4"]
+
+[profiles.alps.pilot.limits.debug]   # per partition
+max_running = 1
+max_submitted = 2
+max_node_minutes = 90
+max_time = "1:30:00"
+```
+
+Spool layout, under `<spool>/<name>/`: `events.jsonl` (append-only, under a
+`flock`), `heartbeat.json`, `pilot.py` + `pilot.sbatch` (as installed by
+`pilot start`, resubmitted as is), `pilot-<job>.log`, and per attempt
+`tasks/<id>/a<N>.{sh,out,err,status,preflight.log}`. Everything is plain
+files: with the default spool, `rcc pull .rcc-pilot/main` brings it back.
+
 ## Port-forwarding: tunnel
 
 ```bash
@@ -989,6 +1110,26 @@ history. `logs -f` ends when `sacct` reports terminal **and** the log has
 stopped growing — on Alps, `/users` over NFS delivers a batch node's writes to
 the login node 24–55 s late, so exiting on `COMPLETED` alone printed nothing
 for a short job.
+
+### Pilot jobs
+
+The queue state is a **fold over an append-only event log**
+(`events.jsonl`: `submit`, `start`, `end`, `interrupt`, `cancel`, `pilot`),
+written under one `flock` on the shared filesystem by the login-node verbs and
+the dispatcher alike — no daemon outside the allocation, no database. A task's
+state is never stored: `end` is final (so a finished task cannot be
+re-dispatched, whatever events follow), `interrupt` returns it to pending with
+priority, and a `cancel` that races an interrupt still wins. **An attempt's
+outcome is written by the attempt**: the runner script records `exit N` or
+`preflight N` in `a<N>.status` before exiting, so a dispatcher that dies between
+the command's exit and its own `end` event does not re-run a finished task; the
+next dispatcher reads the status file. One dispatcher per spool is enforced by
+a non-blocking `flock` on `dispatcher.lock` (Lustre with `-o flock` makes that
+cluster-coherent). Scheduling (`plan`) is a pure function of the folded state,
+the running placements, the clock and the deadline, which is what the tests
+drive; the dispatcher only adds `srun`, `kill` and the clock. The client and the
+dispatcher share one Python 3.6-compatible file, because CSCS login nodes still
+run 3.6 as `python3`.
 
 ### Preemptible jobs: the `job wait` contract
 
