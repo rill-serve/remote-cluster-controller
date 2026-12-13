@@ -22,7 +22,7 @@ from typing import Any
 
 from rich.text import Text
 
-from rcc import bg, ledger, queue, slurm_queue, ui
+from rcc import bg, ledger, pilot, queue, slurm_queue, ui
 from rcc.config import (
     Profile,
     find_rcc_dir,
@@ -52,10 +52,12 @@ class ProfileStatus:
     # Finished jobs ``-l`` would add (dispatcher hosts only; Slurm's history is
     # sacct's and is not counted), so the view can say what it left out.
     finished: int = 0
+    # Pilot spools on a Slurm host (``rcc pilot list``): live ones, or all with -l.
+    pilots: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def empty(self) -> bool:
-        return not (self.sessions or self.jobs or self.errors)
+        return not (self.sessions or self.jobs or self.errors or self.pilots)
 
 
 @dataclass
@@ -125,6 +127,8 @@ def probe(name: str, profile: Profile, *, all_jobs: bool = False) -> ProfileStat
         payload = target.ps(profile, all=all_jobs)
         status.jobs = list(payload.get("jobs") or [])
         status.finished = int(payload.get("finished") or 0)
+        if status.backend == "slurm":
+            status.pilots = _pilots(profile, all_jobs=all_jobs, errors=status.errors)
     except RemoteError as exc:
         status.errors.append(str(exc))
         if exc.exit_code == 255:
@@ -136,6 +140,38 @@ def probe(name: str, profile: Profile, *, all_jobs: bool = False) -> ProfileStat
     except Exception as exc:
         status.errors.append(f"tmux: {exc}")
     return status
+
+
+def _pilots(profile: Profile, *, all_jobs: bool, errors: list[str]) -> list[dict[str, Any]]:
+    """The host's pilot spools: those with a live dispatcher or unfinished tasks."""
+    try:
+        found = pilot.call(profile, "list", {"name": ""}).get("pilots") or []
+    except RemoteError as exc:
+        errors.append(f"pilot: {exc}")
+        return []
+    live = [
+        item
+        for item in found
+        if ((item.get("heartbeat") or {}).get("alive"))
+        or any(state in ("pending", "running") for state in item.get("counts") or {})
+    ]
+    return found if all_jobs else live
+
+
+def _pilot_lines(item: dict[str, Any]) -> list[Text]:
+    beat = item.get("heartbeat") or {}
+    counts = item.get("counts") or {}
+    if beat.get("alive"):
+        where = f"job {beat.get('job')} alive  until {beat.get('deadline_iso')}"
+    else:
+        where = "no live dispatcher"
+    head = Text("  pilot", style="dim") + Text(f"  {item.get('name')}  {where}  ")
+    head.append(", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no tasks", style="dim")
+    lines = [head]
+    if beat.get("alive"):
+        for row in pilot.occupancy_lines(beat):
+            lines.append(Text(f"    {row}", style="red" if "  bad  " in row else ""))
+    return lines
 
 
 def collect(
@@ -222,6 +258,9 @@ def render_text(overview: Overview) -> Text:
         )
         for row_line in queue.job_table(status.jobs, tokens=job_ids):
             line(Text("  ") + row_line)
+        for item in status.pilots:
+            for pilot_line in _pilot_lines(item):
+                line(pilot_line)
         if status.empty:
             line(Text("  nothing running", style="dim"))
         # Finished rows are in the table with -l; otherwise say how many went

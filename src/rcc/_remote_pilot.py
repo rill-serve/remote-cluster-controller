@@ -26,6 +26,8 @@ Events (one JSON object per line, ``ev`` names the kind)::
     end        {id, attempt, state, exit_code}  an attempt reached a final state
     interrupt  {id, attempt, reason}            preempted/requeued: back to the head
     cancel     {id}                             ``rcc q stop`` asked for it
+    node       {node, job, reason, task}        a node failed a task's step: skipped
+                                                for the rest of this pilot run
     pilot      {action, job, ...}               submitted/start/exit/drain
 
 A task's state is derived, never stored: ``pending`` until a ``start``,
@@ -40,6 +42,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import shlex
 import signal
 import socket
@@ -53,6 +56,14 @@ POLL_SECONDS = 2.0
 KILL_GRACE = 10.0
 OVERTIME_GRACE = 60.0
 HEARTBEAT_STALE = 120.0
+# srun/slurmstepd lines that blame a node rather than the command. The attempt
+# is interrupted (re-run elsewhere) instead of failed, and the node is skipped.
+NODE_FAILURE = (
+    re.compile(r"srun: error: Node failure on (\S+)"),
+    re.compile(r"Task launch for \S+ failed on node (\S+?):"),
+    re.compile(r"\*\*\* STEP \S+ ON (\S+) CANCELLED AT \S+ DUE TO NODE FAILURE"),
+    re.compile(r"srun: error: Nodes? (\S+) (?:are|is) still not ready"),
+)
 
 
 # ------------------------------- small helpers ------------------------------ #
@@ -202,10 +213,14 @@ def fold(events):
     """The queue as of ``events``: ``{"tasks": {id: task}, "pilot": [...]}``."""
     tasks = {}
     pilots = []
+    nodes = []
     for row in events:
         kind = row.get("ev")
         if kind == "pilot":
             pilots.append(row)
+            continue
+        if kind == "node":
+            nodes.append(row)
             continue
         tid = row.get("id")
         if kind == "submit":
@@ -264,7 +279,7 @@ def fold(events):
                 task["state"] = "cancelled" if task["cancel"] else "pending"
                 if task["cancel"]:
                     task["ended"] = row.get("t")
-    return {"tasks": tasks, "pilot": pilots}
+    return {"tasks": tasks, "pilot": pilots, "nodes": nodes}
 
 
 def _load(spool):
@@ -390,6 +405,7 @@ def _op_status(options):
         "id": tid,
         "state": state["tasks"][tid]["state"],
         "job": _row(spool, state["tasks"][tid]),
+        "pilot": _pilot_view(spool, state),
     }
 
 
@@ -558,7 +574,8 @@ def plan(state, cfg, running, now, deadline):
 
     ``running`` is ``[{id, nodes, gpus, exclusive, ends}]``. Returns ``(starts,
     stuck)``: ``starts`` is ``[(task, nodes, gpus)]`` in dispatch order;
-    ``stuck`` counts pending tasks that cannot fit this pilot's remaining time.
+    ``stuck`` counts pending tasks this pilot can never run: they do not fit its
+    remaining time, or need more (good) nodes or GPUs per node than it has.
 
     Backfill rule: once a task that fits the remaining walltime is blocked on
     resources, a later task may still start only if it ends (by its declared
@@ -620,7 +637,11 @@ def plan(state, cfg, running, now, deadline):
         if not progressed:
             break
     for task in remaining:
-        if now + task_seconds(task, default_time) + margin > deadline:
+        if (
+            now + task_seconds(task, default_time) + margin > deadline
+            or int(task.get("nodes") or 1) > len(nodes)
+            or task_gpus(task, gpn) > gpn
+        ):
             stuck += 1
     return starts, stuck
 
@@ -698,6 +719,26 @@ def runner_script(spool, cfg, task, attempt, nodes, gpus):
     return "\n".join(lines) + "\n"
 
 
+def failed_nodes(paths, placed):
+    """Nodes of ``placed`` that srun/slurmstepd blame in the tails of ``paths``."""
+    short = dict((node.split(".")[0], node) for node in placed)
+    found = set()
+    for path in paths:
+        try:
+            with open(path, "rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, stream.tell() - 65536))
+                text = stream.read().decode("utf-8", "replace")
+        except (IOError, OSError):
+            continue
+        for pattern in NODE_FAILURE:
+            for match in pattern.finditer(text):
+                node = short.get(match.group(1).split(".")[0])
+                if node is not None:
+                    found.add(node)
+    return sorted(found, key=placed.index)
+
+
 def _kill_group(pid, signum):
     try:
         os.killpg(pid, signum)
@@ -720,6 +761,7 @@ class Dispatcher(object):
         self.signalled = None
         self.reason = None
         self.stuck = 0
+        self.bad = {}  # node -> why; only for this run of the pilot (a requeue starts clean)
 
     # -- bookkeeping --
 
@@ -779,10 +821,35 @@ class Dispatcher(object):
                 "deadline": self.deadline,
                 "deadline_iso": _iso(self.deadline),
                 "running": sorted(self.children),
+                "occupancy": self.occupancy(),
+                "bad_nodes": dict(self.bad),
                 "exited": exited,
                 "reason": self.reason,
             },
         )
+
+    def occupancy(self):
+        """Per node: the task ids on it, whether one owns it, free GPU indices, bad."""
+        gpn = int(self.cfg.get("gpus_per_node") or 0)
+        view = {}
+        for node in self.cfg["nodes"]:
+            view[node] = {"tasks": [], "exclusive": False, "free_gpus": list(range(gpn))}
+            if node in self.bad:
+                view[node]["bad"] = self.bad[node]
+        for tid, child in sorted(self.children.items()):
+            for node in child["nodes"]:
+                slot = view.get(node)
+                if slot is None:
+                    continue
+                slot["tasks"].append(tid)
+                slot["exclusive"] = slot["exclusive"] or child["exclusive"]
+                for index in (child.get("gpus") or {}).get(node, []):
+                    if index in slot["free_gpus"]:
+                        slot["free_gpus"].remove(index)
+        return view
+
+    def good_nodes(self):
+        return [node for node in self.cfg["nodes"] if node not in self.bad]
 
     # -- one pass --
 
@@ -800,7 +867,37 @@ class Dispatcher(object):
             else:
                 status = _read_status(self.spool, tid, attempt)
                 kind, code = status if status else ("exit", child["proc"].returncode)
-                rows.append(self._end_row(tid, attempt, kind, code))
+                broken = []
+                if code != 0:
+                    logs = [
+                        _attempt_path(self.spool, tid, attempt, e) for e in ("err", "preflight.log")
+                    ]
+                    broken = failed_nodes(logs, child["nodes"])
+                if broken:
+                    # Not the command's failure: skip the node, re-run the task elsewhere.
+                    reason = "node failure on %s" % ",".join(broken)
+                    for node in broken:
+                        self.bad[node] = "%s (task %d attempt %d, exit %d)" % (
+                            reason,
+                            tid,
+                            attempt,
+                            code,
+                        )
+                        rows.append(
+                            {
+                                "ev": "node",
+                                "node": node,
+                                "job": self.cfg.get("job"),
+                                "task": tid,
+                                "attempt": attempt,
+                                "reason": self.bad[node],
+                            }
+                        )
+                    rows.append(
+                        {"ev": "interrupt", "id": tid, "attempt": attempt, "reason": reason}
+                    )
+                else:
+                    rows.append(self._end_row(tid, attempt, kind, code))
             del self.children[tid]
         if rows:
             append(self.spool, *rows)
@@ -872,7 +969,8 @@ class Dispatcher(object):
                 }
                 for tid, c in self.children.items()
             ]
-            starts, self.stuck = plan(state, self.cfg, running, self.clock(), self.deadline)
+            cfg = dict(self.cfg, nodes=self.good_nodes())
+            starts, self.stuck = plan(state, cfg, running, self.clock(), self.deadline)
             for task, nodes, gpus in starts:
                 self.launch(task, nodes, gpus)
                 busy = True
@@ -889,7 +987,7 @@ class Dispatcher(object):
             return "drained"
         pending = [t for t in state["tasks"].values() if t["state"] == "pending"]
         if pending and self.stuck == len(pending):
-            return "remaining walltime too short for the queued tasks"
+            return "the queued tasks cannot run in this pilot (walltime left, nodes or GPUs)"
         if self.clock() - self.last_work >= float(self.cfg.get("idle_timeout") or 600):
             return "idle"
         return None

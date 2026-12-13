@@ -509,16 +509,17 @@ the dispatcher runs the tasks back to back inside the allocation with
 
 ```bash
 rcc pilot start --profile alps --name main --nodes 2 --time 4:00:00   # one sbatch
+rcc pilot start --name main --nodes 2 --time 4:00:00 --wait   # ...and block until RUNNING, print the nodes
 rcc q add --pilot main --owner agent-a --gpus 1 --time 20m -- python check.py
 rcc q add --pilot main --owner agent-b --exclusive --time 45m \
     --preflight 'test -f model/config.json' --image /path/env.toml -- ./serve_bench.sh
 rcc q add --pilot main --owner agent-b --nodes 2 --exclusive --head --time 1h -- ./two_node.sh
 rcc q ps --pilot main [-l] [--json]       # queue: state, owner, attempt, where it runs
 rcc q logs --pilot main 3 -f              # the current attempt's stdout + stderr
-rcc q wait --pilot main 3                 # exit code is the task's
+rcc q wait --pilot main 3                 # exit code is the task's (125: interrupted, no pilot left)
 rcc q stop --pilot main 3                 # cancel (queued: never runs; running: killed)
 rcc ledger --pilot main                   # every attempt: node, job, start/end, exit code
-rcc pilot status --name main              # Slurm state, dispatcher heartbeat, counts
+rcc pilot status --name main              # Slurm state, dispatcher heartbeat, counts, per-node occupancy
 rcc pilot list                            # every pilot spool + pilot jobs in squeue
 rcc pilot stop --name main                # drain: finish running tasks, start none
 rcc pilot stop --name main --now          # scancel: running tasks go back to the queue
@@ -581,7 +582,23 @@ The pilot:
   dispatcher killed outright (SIGKILL) is cleaned up by the next one: open
   attempts with an exit code are closed as finished, the rest as interrupted.
   Submit with `--requeue` on preemptible partitions so Slurm brings the pilot
-  back.
+  back. `q wait` keeps waiting while the pilot is requeued or a successor is
+  queued; if an interrupted task has no live dispatcher and no `rcc-pilot-<name>`
+  job left in `squeue`, it exits `125` instead of hanging, never `0`.
+- **Node failures.** The pilot is submitted with `--no-kill`, so a failed node
+  does not end the allocation. When an attempt exits non-zero and its stderr has
+  an `srun`/`slurmstepd` line that blames one of its nodes (`Node failure on X`,
+  `Task launch for ... failed on node X`, `STEP ... ON X CANCELLED ... DUE TO
+  NODE FAILURE`, `Node X is still not ready`), the node is marked bad for the
+  rest of this pilot run (a `node` event; `bad` in `pilot status` and `rcc ps`)
+  and the attempt is recorded *interrupted*, so the task runs again on another
+  node. A command's own failure never marks a node. A requeued pilot starts with
+  every node good again. Once the good nodes are too few for every queued task,
+  the pilot exits.
+- **Exit codes** are the runner's: `srun` returns the highest exit code of the
+  step's tasks, or `128+signal` for a task killed by a signal, so a killed step
+  never reads as `0`. A task the pilot killed ends `cancelled` (`q stop`) or
+  `timeout` (past its `--time`), exit `143`/`124` if it had not exited.
 
 Profile (`[profiles.X.pilot]`; every key optional, flags of `pilot start` win):
 
@@ -785,7 +802,7 @@ reads the hosts, `rcc ledger` reads the local record.
 ```bash
 rcc ps                                 # every profile this project configures
 rcc ps --profile beverin    # just one
-rcc ps -l                   # include finished queue/Slurm jobs
+rcc ps -l                   # include finished queue/Slurm jobs (and idle pilot spools)
 rcc ps --json               # machine-readable, for wrappers
 ```
 
@@ -842,6 +859,17 @@ How it behaves when things go wrong:
   shows its tmux rows; the queue error is listed beside them.
 - A profile with nothing to show says `nothing running`, so you can tell
   "idle" from "could not ask".
+- On a Slurm host, pilot spools (`rcc pilot`) with a live dispatcher or
+  unfinished tasks get a `pilot` line (job, deadline, task counts) and one line
+  per allocated node: `excl`/`busy`/`free`, the task ids on it, free GPUs, or
+  `bad` with the node failure that took it out. `-l` lists idle spools too.
+
+  ```
+    pilot  main  job 4140001 alive  until 2026-12-13T12:00:00  pending 1, running 2
+      nid001  excl  task 3        gpus free 0/4
+      nid002  busy  task 4,5      gpus free 2/4
+      nid003  bad   node failure on nid003 (task 2 attempt 1, exit 1)
+  ```
 
 Scope is *this project's* clusters: the profiles its own `.rcc/config.toml`
 names, resolved through the user-level file as usual. A user-level profile the
@@ -852,7 +880,8 @@ else.
 
 `--json` is `{project, default, profiles: [{profile, host, remote_dir,
 ssh_open, backend, sessions: [{name, created, attached}], jobs: [...the q ps
-rows...], finished, errors: [...]}]}`.
+rows...], finished, pilots: [...the rcc pilot list entries, heartbeat.occupancy per
+node...], errors: [...]}]}`.
 
 ### `rcc logs`: a launch's output by its job id
 
@@ -952,7 +981,7 @@ parsing stderr:
 | `1` | unexpected error, or a failed job with no usable exit code |
 | `2` | usage or configuration error — a bad flag combination/value (typer's own option errors included), missing or malformed `.rcc/config.toml`, a profile without a `remote_dir` the verb needs, or an operation the backend refuses (`q slots` on Slurm) |
 | `124` | `--timeout` elapsed (`job wait`, `bg wait`, `q wait`): the `timeout(1)` convention |
-| `125` | `job wait` / `job submit --retry-on-preempt`: the job was preempted and not requeued |
+| `125` | `job wait` / `job submit --retry-on-preempt`: the job was preempted and not requeued; `q wait --pilot`: the task was interrupted and no pilot is left to re-run it |
 | `127` | a required tool is missing — `sbatch`/`tmux` on the remote host, or `ssh`/`rsync` locally without paramiko |
 | `N` | the remote command's own exit code (ssh, rsync, sbatch; `job wait` returns the job's) |
 | `128+S` | a process ended by signal `S` (sacct's `ExitCode` `0:S`), the shell convention |

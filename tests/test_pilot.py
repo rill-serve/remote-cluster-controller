@@ -462,7 +462,7 @@ def test_walltime_exit_and_resubmit(slurm, spool):
     conf = cfg(slurm, spool, deadline=time.time() + 600, time="4:00:00", resubmit=True)
     disp = rp.Dispatcher(rp._dir(spool), conf)
     state, draining = disp.tick()
-    assert disp.should_exit(state, draining) == "remaining walltime too short for the queued tasks"
+    assert "cannot run in this pilot" in disp.should_exit(state, draining)
     assert disp.resubmit(state) == "777"
     assert "--dependency=afterany:4242" in (slurm / "sbatch.log").read_text()
     actions = [r.get("action") for r in rp._read_events(rp._dir(spool)) if r.get("ev") == "pilot"]
@@ -842,3 +842,150 @@ def test_logs_script_shows_what_exists(tmp_path):
     )
     assert done.returncode == 0 and "no model here" in done.stdout
     assert "not started" in pilot.logs_script({}, follow=False)
+
+
+# ------------------------------ bad nodes ---------------------------------- #
+
+
+def test_failed_nodes_reads_srun_and_slurmstepd_lines(tmp_path):
+    err = tmp_path / "a1.err"
+    err.write_text(
+        "real output\n"
+        "srun: error: Node failure on nid002\n"
+        "srun: error: Task launch for StepId=5.3 failed on node nid003: Socket timed out\n"
+        "slurmstepd: error: *** STEP 5.4 ON nid004.cscs.ch CANCELLED AT 2026-12-13T10:00:00 "
+        "DUE TO NODE FAILURE ***\n"
+        "srun: error: Node failure on nid999\n"  # not one of the task's nodes
+    )
+    placed = ["nid001", "nid002", "nid003", "nid004"]
+    assert rp.failed_nodes([str(err), str(tmp_path / "missing")], placed) == [
+        "nid002",
+        "nid003",
+        "nid004",
+    ]
+    (tmp_path / "plain.err").write_text("Traceback: boom\nsrun: error: nid001: task 0: Exited\n")
+    assert rp.failed_nodes([str(tmp_path / "plain.err")], placed) == []
+
+
+def test_node_failure_marks_the_node_bad_and_reruns_the_task_elsewhere(slurm, spool):
+    flaky = (
+        'if [ "$SLURMD_NODENAME" = n1 ]; then echo "srun: error: Node failure on n1" >&2; '
+        'exit 1; fi; echo "ran on $SLURMD_NODENAME"'
+    )
+    tid = submit(spool, "arm", ["bash", "-c", flaky], exclusive=True)
+    broken = submit(spool, "own-bug", ["bash", "-c", "echo boom >&2; exit 3"], exclusive=True)
+    disp = rp.Dispatcher(rp._dir(spool), cfg(slurm, spool, nodes=["n1", "n2"]))
+    state = drain(disp)
+    first, second = state[tid]["attempts"]
+    assert first["state"] == "interrupted" and first["reason"] == "node failure on n1"
+    assert (second["state"], second["nodes"]) == ("done", ["n2"])
+    out = Path(rp._attempt_path(rp._dir(spool), tid, 2, "out")).read_text()
+    assert out.strip() == "ran on n2"
+    # A command's own failure is a failure, and does not taint its node.
+    assert state[broken]["state"] == "failed" and state[broken]["exit_code"] == 3
+    assert list(disp.bad) == ["n1"]
+    nodes = [row for row in rp._read_events(rp._dir(spool)) if row.get("ev") == "node"]
+    assert [(row["node"], row["task"], row["job"]) for row in nodes] == [("n1", tid, "4242")]
+    beat = json.loads(Path(rp._dir(spool), "heartbeat.json").read_text())
+    assert "node failure on n1" in beat["bad_nodes"]["n1"]
+    assert "bad" in beat["occupancy"]["n1"] and "bad" not in beat["occupancy"]["n2"]
+
+
+def test_a_pilot_with_no_good_node_left_exits(slurm, spool):
+    submit(spool, "needs-two", ["true"], nodes=2)
+    disp = rp.Dispatcher(rp._dir(spool), cfg(slurm, spool, nodes=["n1", "n2"]))
+    disp.bad["n2"] = "node failure on n2"
+    state, draining = disp.tick()
+    assert not disp.children
+    assert "cannot run in this pilot" in disp.should_exit(state, draining)
+
+
+def test_heartbeat_occupancy_lists_tasks_and_free_gpus(slurm, spool):
+    tid = submit(spool, "share", ["sleep", "5"], gpus=1)
+    disp = rp.Dispatcher(rp._dir(spool), cfg(slurm, spool, nodes=["n1", "n2"]))
+    disp.tick()
+    try:
+        beat = json.loads(Path(rp._dir(spool), "heartbeat.json").read_text())
+        assert beat["occupancy"]["n1"] == {
+            "tasks": [tid],
+            "exclusive": False,
+            "free_gpus": [1, 2, 3],
+        }
+        assert beat["occupancy"]["n2"] == {
+            "tasks": [],
+            "exclusive": False,
+            "free_gpus": [0, 1, 2, 3],
+        }
+        lines = pilot.occupancy_lines(beat)
+        assert lines[0].split()[:4] == ["n1", "busy", "task", str(tid)] and "3/4" in lines[0]
+        assert lines[1].split()[:2] == ["n2", "free"]
+    finally:
+        disp.interrupt_all("test over")
+
+
+def test_sbatch_script_keeps_the_allocation_when_a_node_fails():
+    assert "#SBATCH --no-kill" in pilot.sbatch_script(PilotSpec(), "main").splitlines()
+
+
+# --------------------------- wait / start --wait --------------------------- #
+
+
+def _interrupted(alive: bool) -> dict:
+    return {
+        "id": 1,
+        "state": "pending",
+        "job": {"requeued": True, "attempts": [{"state": "interrupted", "reason": "signal 15"}]},
+        "pilot": {"heartbeat": {"alive": alive}},
+    }
+
+
+def test_wait_reports_an_interrupted_task_no_pilot_will_rerun(monkeypatch, fake_remote, capsys):
+    monkeypatch.setattr(pilot, "status", lambda *a, **k: _interrupted(False))
+    fake_remote.reply(stdout="")  # squeue -n rcc-pilot-main: nothing
+    assert pilot.wait(make_profile(), "main", 1, poll=0) == pilot.INTERRUPTED == 125
+    assert "rcc-pilot-main" in fake_remote.last.text
+    assert "interrupted (signal 15)" in capsys.readouterr().err
+
+
+def test_wait_keeps_waiting_while_a_requeued_pilot_is_queued(monkeypatch, fake_remote):
+    replies = iter(
+        [
+            _interrupted(False),
+            _interrupted(False),
+            _interrupted(True),
+            {"id": 1, "state": "done", "job": {"state": "done", "exit_code": 0}},
+        ]
+    )
+    monkeypatch.setattr(pilot, "status", lambda *a, **k: next(replies))
+    fake_remote.reply(stdout="8800\n")  # the requeued pilot is PENDING again
+    assert pilot.wait(make_profile(), "main", 1, poll=0) == 0
+    assert len(fake_remote) == 1  # squeue only while no dispatcher is alive
+
+
+def test_wait_running_returns_the_row_or_raises_when_the_job_vanishes(monkeypatch):
+    rows = iter(
+        [
+            {"slurm": {"8800": {"state": "PENDING", "nodes": "", "left": "20:00"}}},
+            {"slurm": {"8800": {"state": "RUNNING", "nodes": "nid[001-002]", "left": "19:58"}}},
+        ]
+    )
+    monkeypatch.setattr(pilot, "info", lambda *a, **k: next(rows))
+    assert pilot.wait_running(make_profile(), "main", "8800", poll=0)["nodes"] == "nid[001-002]"
+    monkeypatch.setattr(pilot, "info", lambda *a, **k: {"slurm": {}})
+    with pytest.raises(Exception, match="left the queue"):
+        pilot.wait_running(make_profile(), "main", "8800", poll=0)
+
+
+def test_cli_pilot_start_wait_prints_the_nodes(rcc_project, monkeypatch):
+    monkeypatch.chdir(rcc_project)
+    monkeypatch.setattr(
+        pilot, "start", lambda *a, **k: pilot.StartResult(job="8800", spool="/s/main", name="main")
+    )
+    monkeypatch.setattr(
+        pilot,
+        "wait_running",
+        lambda *a, **k: {"state": "RUNNING", "nodes": "nid[001-002]", "left": "19:58"},
+    )
+    result = runner.invoke(app, ["pilot", "start", "--nodes", "2", "--time", "20:00", "--wait"])
+    assert result.exit_code == 0, result.output
+    assert "Pilot job 8800 RUNNING on nid[001-002]" in result.output
