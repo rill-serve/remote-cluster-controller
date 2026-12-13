@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import shlex
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +37,7 @@ JOB_PREFIX = "rcc-pilot-"
 SPOOL_TOKEN = "@@RCC_PILOT_SPOOL@@"  # the pilot's own directory, <root>/<name>
 ROOT_TOKEN = "@@RCC_PILOT_ROOT@@"  # the spool root; both are expanded on the cluster
 TERMINAL = frozenset(remote.TERMINAL)
+INTERRUPTED = 125  # the `job wait` code for "preempted and not requeued"
 
 
 # --------------------------------- settings --------------------------------- #
@@ -145,6 +147,9 @@ def sbatch_script(spec: PilotSpec, name: str) -> str:
         f"#SBATCH --time={spec.time}",
         f"#SBATCH --output={SPOOL_TOKEN}/pilot-%j.log",
         "#SBATCH --open-mode=append",
+        # A failed node must not end the allocation: the dispatcher marks it bad
+        # and keeps running tasks on the others.
+        "#SBATCH --no-kill",
     ]
     if spec.partition:
         lines.append(f"#SBATCH --partition={spec.partition}")
@@ -224,6 +229,24 @@ def info(profile: Profile, name: str) -> dict[str, Any]:
     payload["slurm"] = states
     payload["name"] = name
     return payload
+
+
+def wait_running(
+    profile: Profile, name: str, job: str, *, timeout: float | None = None, poll: float = 10.0
+) -> dict[str, str] | None:
+    """Block until pilot ``job`` is RUNNING; its squeue row, or None on timeout."""
+    deadline = time.monotonic() + timeout if timeout is not None else None
+    while True:
+        row = info(profile, name)["slurm"].get(job)
+        if row is None:
+            raise RemoteError(
+                f"pilot job {job} left the queue before it started (rcc job status {job})"
+            )
+        if row["state"] == "RUNNING":
+            return row
+        if deadline is not None and time.monotonic() >= deadline:
+            return None
+        time.sleep(poll)
 
 
 def drain(profile: Profile, name: str) -> None:
@@ -367,12 +390,28 @@ def wait(
     timeout: float | None = None,
     poll: float = 5.0,
 ) -> int | None:
+    """The task's exit code once it finishes; None on timeout.
+
+    An interrupted task goes back to the queue and waits for the pilot to come
+    back (requeue, resubmit). If no dispatcher is alive and Slurm has no pilot
+    job of this name either, nothing will ever run it: :data:`INTERRUPTED`.
+    """
     target = status(profile, name, ref)["id"]
     deadline = time.monotonic() + timeout if timeout is not None else None
     while True:
         info = status(profile, name, target)
         if info["state"] in TERMINAL:
             return exit_code(info["job"])
+        beat = (info.get("pilot") or {}).get("heartbeat") or {}
+        if info["state"] == "pending" and info["job"].get("requeued") and not beat.get("alive"):
+            if not _squeue(profile, f"-n {JOB_PREFIX}{name} -o '%i'"):
+                attempt = (info["job"].get("attempts") or [{}])[-1]
+                print(
+                    f"task {target} was interrupted ({attempt.get('reason') or 'pilot ended'}) "
+                    f"and no pilot {name!r} is running or queued to re-run it",
+                    file=sys.stderr,
+                )
+                return INTERRUPTED
         if deadline is not None and time.monotonic() >= deadline:
             return None
         time.sleep(poll)
@@ -425,6 +464,27 @@ def _duration(value: Any) -> str:
     minutes, secs = divmod(int(value), 60)
     hours, minutes = divmod(minutes, 60)
     return f"{hours}:{minutes:02d}:{secs:02d}"
+
+
+def occupancy_lines(beat: dict[str, Any]) -> list[str]:
+    """One line per allocated node: the tasks on it, free GPUs, or why it is skipped."""
+    view = beat.get("occupancy") or {}
+    if not view:
+        return []
+    gpn = int(beat.get("gpus_per_node") or 0)
+    width = max(len(node) for node in view)
+    lines = []
+    for node in beat.get("nodes") or sorted(view):
+        slot = view.get(node) or {}
+        if slot.get("bad"):
+            lines.append(f"{node:<{width}}  bad   {slot['bad']}")
+            continue
+        tasks = slot.get("tasks") or []
+        what = "excl" if slot.get("exclusive") else ("busy" if tasks else "free")
+        ids = ("task " + ",".join(str(t) for t in tasks)) if tasks else "-"
+        gpus = f"gpus free {len(slot.get('free_gpus') or [])}/{gpn}" if gpn else ""
+        lines.append(f"{node:<{width}}  {what:<4}  {ids:<12}  {gpus}".rstrip())
+    return lines
 
 
 def task_table(rows: list[dict[str, Any]]) -> list[str]:

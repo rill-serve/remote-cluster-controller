@@ -123,12 +123,64 @@ def test_probe_reads_slurm_when_that_is_the_backend():
             return_value={"jobs": [{"id": 524614, "state": "running", "backend": "slurm"}]},
         ),
         patch("rcc.overview.queue.ps") as q_ps,
+        patch("rcc.overview.pilot.call", return_value={"pilots": []}) as p_call,
         patch("rcc.overview.bg.list_sessions", return_value=[]),
     ):
         status = overview.probe("p", make_profile())
     assert status.backend == "slurm"
     assert [job["id"] for job in status.jobs] == [524614]
     q_ps.assert_not_called()
+    assert p_call.call_args.args[1] == "list"
+
+
+PILOT_BEAT = {
+    "alive": True,
+    "job": "8800",
+    "deadline_iso": "2026-12-13T12:00:00",
+    "nodes": ["nid001", "nid002", "nid003"],
+    "gpus_per_node": 4,
+    "occupancy": {
+        "nid001": {"tasks": [3], "exclusive": True, "free_gpus": []},
+        "nid002": {"tasks": [], "exclusive": False, "free_gpus": [0, 1, 2, 3]},
+        "nid003": {
+            "tasks": [],
+            "exclusive": False,
+            "free_gpus": [0, 1, 2, 3],
+            "bad": "node failure on nid003 (task 2 attempt 1, exit 1)",
+        },
+    },
+}
+
+
+def test_probe_lists_live_pilots_and_hides_idle_ones_without_l():
+    pilots = [
+        {"name": "main", "heartbeat": PILOT_BEAT, "counts": {"running": 1, "pending": 1}},
+        {"name": "old", "heartbeat": {"alive": False}, "counts": {"done": 4}},
+    ]
+    with (
+        patch("rcc.overview.mux_check", return_value=True),
+        patch("rcc.overview.queue.resolve_backend", return_value="slurm"),
+        patch("rcc.overview.slurm_queue.ps", return_value={"jobs": []}),
+        patch("rcc.overview.pilot.call", return_value={"pilots": pilots}),
+        patch("rcc.overview.bg.list_sessions", return_value=[]),
+    ):
+        live = overview.probe("p", make_profile())
+        every = overview.probe("p", make_profile(), all_jobs=True)
+    assert [item["name"] for item in live.pilots] == ["main"]
+    assert [item["name"] for item in every.pilots] == ["main", "old"]
+
+
+def test_render_shows_each_pilot_node_occupancy():
+    status = overview.ProfileStatus("c", "clariden", "/scratch", ssh_open=True, backend="slurm")
+    status.pilots = [{"name": "main", "heartbeat": PILOT_BEAT, "counts": {"running": 1}}]
+    text = overview.render(overview.Overview(project=Path("/p"), default=None, profiles=[status]))
+    lines = text.splitlines()
+    assert "  pilot  main  job 8800 alive  until 2026-12-13T12:00:00  running 1" in lines
+    by_node = {line.split()[0]: line.split() for line in lines if line.strip().startswith("nid")}
+    assert by_node["nid001"][:3] == ["nid001", "excl", "task"] and "0/4" in by_node["nid001"]
+    assert by_node["nid002"][:2] == ["nid002", "free"] and "4/4" in by_node["nid002"]
+    assert by_node["nid003"][:4] == ["nid003", "bad", "node", "failure"]
+    assert "nothing running" not in text
 
 
 def test_probe_records_how_many_finished_jobs_were_left_out():

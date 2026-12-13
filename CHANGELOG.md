@@ -4,6 +4,29 @@ Notable changes to `rcc`. The format follows [Keep a Changelog](https://keepacha
 a version appears here when its git tag is cut (see README → Releasing). Design notes for the
 larger pieces are in the README (→ Design).
 
+## [0.5.0] — unreleased
+
+### Added
+
+- **Pilot node bookkeeping.** The pilot sbatch carries `--no-kill`; an attempt whose stderr has an
+  `srun`/`slurmstepd` line blaming one of its nodes (node failure, failed task launch, step
+  cancelled due to node failure, node not ready) marks that node bad for the rest of the pilot run
+  and is recorded *interrupted*, so the task re-runs on a good node. A command's own non-zero exit
+  never marks a node. New `node` event; the heartbeat carries `occupancy` (tasks, exclusivity, free
+  GPUs per node) and `bad_nodes`.
+- **`rcc ps` lists pilots** on Slurm hosts with per-node occupancy (`excl`/`busy`/`free`/`bad`,
+  task ids, free GPUs); `-l` adds idle spools; `--json` gains `pilots`. `rcc pilot status` prints
+  the same node lines.
+- `rcc pilot start --wait [--timeout S]` blocks until the pilot is RUNNING and prints its node list.
+
+### Changed
+
+- `rcc q wait --pilot` exits `125` when the task was interrupted and neither a live dispatcher nor a
+  queued `rcc-pilot-<name>` job is left to re-run it (it used to wait forever). While the pilot is
+  requeued or a successor is queued, it keeps waiting.
+- A pilot also exits when its queued tasks need more good nodes or GPUs per node than it has, not
+  only when they no longer fit the walltime.
+
 ## [0.4.0] — unreleased
 
 ### Added

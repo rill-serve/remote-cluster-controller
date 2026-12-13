@@ -35,6 +35,12 @@ def start(
         None, "--resubmit/--no-resubmit", help="Queue the next pilot on exit while tasks remain."
     ),
     force: bool = typer.Option(False, "--force", help="Submit even past the profile's job limits."),
+    wait: bool = typer.Option(
+        False, "--wait", "-W", help="Block until the pilot is RUNNING; print its nodes."
+    ),
+    timeout: float | None = typer.Option(
+        None, "--timeout", metavar="SECONDS", help="With --wait: give up after SECONDS (exit 124)."
+    ),
     profile: ProfileOpt = None,
     host: HostOpt = None,
     remote_dir: RemoteDirOpt = None,
@@ -78,6 +84,12 @@ def start(
     )
     typer.echo(f"Submitted pilot {name!r} as job {result.job} (spool {result.spool}).")
     typer.echo(f"  enqueue: rcc q add --pilot {name} --owner <you> --time 30m -- <cmd>")
+    if wait:
+        row = pilot.wait_running(resolved, name, result.job, timeout=timeout)
+        if row is None:
+            typer.echo(f"pilot job {result.job} is not running yet", err=True)
+            raise typer.Exit(code=124)
+        typer.echo(f"Pilot job {result.job} RUNNING on {row['nodes']} (time left {row['left']}).")
 
 
 def status(
@@ -110,6 +122,9 @@ def status(
             f"deadline {beat.get('deadline_iso')}  last tick {beat.get('age')}s ago"
             + (f"  ({beat.get('reason')})" if beat.get("reason") else "")
         )
+    if beat.get("alive"):
+        for line in pilot.occupancy_lines(beat):
+            typer.echo(f"    {line}")
     if payload.get("draining") and beat.get("alive"):
         typer.echo("  draining: no new tasks start; exits when the running ones finish")
     counts = payload.get("counts") or {}
