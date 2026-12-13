@@ -16,6 +16,7 @@ from rcc.commands import init as init_cmd
 from rcc.commands import job as job_cmd
 from rcc.commands import ledger as ledger_cmd
 from rcc.commands import logs as logs_cmd
+from rcc.commands import pilot as pilot_cmd
 from rcc.commands import pull as pull_cmd
 from rcc.commands import push as push_cmd
 from rcc.commands import ps as ps_cmd
@@ -175,6 +176,18 @@ def _queue_group() -> typer.Typer:
     group.command(name="daemon")(_wrap(queue_cmd.daemon))
     return group
 
+
+pilot_app = typer.Typer(
+    help="Pilot jobs: one Slurm allocation whose dispatcher runs `rcc q add --pilot` tasks "
+    "back to back (start, status, stop, list).",
+    no_args_is_help=True,
+    add_completion=False,
+)
+pilot_app.command(name="start")(_wrap(pilot_cmd.start))
+pilot_app.command(name="status")(_wrap(pilot_cmd.status))
+pilot_app.command(name="stop")(_wrap(pilot_cmd.stop))
+pilot_app.command(name="list")(_wrap(pilot_cmd.list_pilots))
+app.add_typer(pilot_app, name="pilot")
 
 # Two independent groups: same verbs under the long name and the `ts`-style alias.
 app.add_typer(_queue_group(), name="queue")

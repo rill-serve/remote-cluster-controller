@@ -21,7 +21,7 @@ from pathlib import Path
 import typer
 from rich.text import Text
 
-from rcc import ledger, queue, slurm_queue, ssh, ui
+from rcc import ledger, pilot, queue, slurm_queue, ssh, ui
 from rcc.config import Profile, resolve_profile_name
 from rcc.context import (
     HostOpt,
@@ -30,7 +30,7 @@ from rcc.context import (
     merge_cli_overrides,
     resolve_profile_cli,
 )
-from rcc.errors import RemoteError
+from rcc.errors import RemoteError, UsageError
 from rcc.runplan import split_env
 
 
@@ -43,6 +43,15 @@ def _backend_option(help_text: str | None = None) -> typer.Option:
         help=help_text
         or "Which queue to drive: auto (Slurm when the host has sbatch, else rcc's "
         "dispatcher), ssh (rcc's own FIFO dispatcher), or slurm.",
+    )
+
+
+def _pilot_option() -> typer.Option:
+    return typer.Option(
+        None,
+        "--pilot",
+        metavar="NAME",
+        help="Drive the spool of pilot NAME (rcc pilot start) instead of the host queue.",
     )
 
 
@@ -100,6 +109,36 @@ def add(
     ),
     docker_env: list[str] | None = typer.Option(None, "--docker-env", metavar="KEY=VAL"),
     backend: str | None = _backend_option(),
+    pilot_name: str | None = _pilot_option(),
+    owner: str | None = typer.Option(
+        None, "--owner", envvar="RCC_OWNER", help="Pilot: who submits (round-robin fairness key)."
+    ),
+    nodes: int = typer.Option(1, "--nodes", "-N", min=1, help="Pilot: nodes the task needs."),
+    time_limit: str | None = typer.Option(
+        None,
+        "--time",
+        "-t",
+        help="Pilot: the task's walltime (it starts only if it fits; killed past it).",
+    ),
+    exclusive: bool = typer.Option(
+        False, "--exclusive", help="Pilot: no other task shares the task's nodes (measured runs)."
+    ),
+    head: bool = typer.Option(
+        False,
+        "--head",
+        help="Pilot: run once on the first node (RCC_TASK_NODES lists all) instead of once per node.",
+    ),
+    preflight: str | None = typer.Option(
+        None,
+        "--preflight",
+        metavar="CMD",
+        help="Pilot: run CMD first; non-zero -> failed-preflight, no measured run.",
+    ),
+    image: str | None = typer.Option(
+        None,
+        "--image",
+        help="Pilot: container image, passed to srun via the profile's pilot.image_flag.",
+    ),
     profile: ProfileOpt = None,
     host: HostOpt = None,
     remote_dir: RemoteDirOpt = None,
@@ -113,6 +152,36 @@ def add(
     ``rcc queue wait`` and ``rcc pull`` all reach it.
     """
     resolved = resolve_profile_cli(profile, host, remote_dir)
+    if pilot_name is not None:
+        if docker or docker_image or docker_container or docker_mount or docker_env or gpu_lock:
+            raise UsageError("--pilot tasks take --image, not the Docker/--gpu-lock flags")
+        _pilot_add(
+            resolved,
+            pilot_name,
+            pilot.TaskOptions(
+                argv=list(ctx.args),
+                shell=shell,
+                name=name,
+                env=env or [],
+                env_file=env_file,
+                cwd=cwd,
+                owner=owner,
+                nodes=nodes,
+                gpus=gpus,
+                time=time_limit,
+                exclusive=exclusive,
+                head=head,
+                preflight=preflight,
+                image=image,
+                after=list(after or []),
+            ),
+            profile_name=merge_cli_overrides(
+                profile=profile, host=host, remote_dir=remote_dir
+            ).profile,
+        )
+        return
+    if nodes != 1 or time_limit or exclusive or head or preflight or image:
+        raise UsageError("--nodes/--time/--exclusive/--head/--preflight/--image need --pilot NAME")
     plan = queue.plan_job(
         resolved,
         queue.resolve_backend(resolved, backend),  # `auto` probes the host for sbatch
@@ -172,6 +241,55 @@ def add(
     typer.echo(f"  logs: rcc logs {job} -f   wait: rcc q wait {result['id']}")
 
 
+def _pilot_add(
+    resolved: Profile, name: str, options: pilot.TaskOptions, *, profile_name: str | None
+) -> None:
+    spec = pilot.task_spec(resolved, options)
+    result = pilot.add(resolved, name, spec)
+    job = ledger.new_id()
+    ledger.record(
+        Path.cwd(),
+        {
+            "kind": "pilot-task",
+            "job": job,
+            "backend": "pilot",
+            "pilot": name,
+            "profile": resolve_profile_name(Path.cwd(), profile_name=profile_name),
+            "host": resolved.host,
+            "remote_dir": resolved.remote_dir,
+            "id": result.get("id"),
+            "name": result.get("name"),
+            "command": options.shell if options.shell is not None else list(options.argv),
+            "owner": spec["owner"],
+            "nodes": spec["nodes"],
+            "gpus": spec["gpus"],
+            "time": spec.get("time"),
+            "exclusive": spec["exclusive"],
+            "preflight": spec.get("preflight"),
+            "image": spec.get("image"),
+            "after": list(options.after),
+            "env": dict(split_env(item) for item in options.env),
+            "env_file": str(options.env_file) if options.env_file is not None else None,
+        },
+    )
+    typer.echo(f"Queued {result['id']} ({result['name']}) on pilot {name} at {resolved.host}.")
+    typer.echo(
+        f"  logs: rcc q logs --pilot {name} {result['id']} -f   wait: rcc q wait --pilot {name} {result['id']}"
+    )
+    view = result.get("pilot") or {}
+    beat = view.get("heartbeat") or {}
+    if not beat.get("alive") and not view.get("jobs"):
+        typer.echo(
+            f"note: pilot {name!r} has never been started; run `rcc pilot start --name {name}`",
+            err=True,
+        )
+    elif not beat.get("alive"):
+        typer.echo(
+            f"note: no live dispatcher for pilot {name!r} right now (check `rcc pilot status --name {name}`)",
+            err=True,
+        )
+
+
 def ps(
     all_jobs: bool = typer.Option(
         False, "-l", "--all", help="Include finished jobs (task-spooler's `ts -l`)."
@@ -186,12 +304,32 @@ def ps(
     backend: str | None = _backend_option(
         "Which queue to read; 'all' merges both (adds a BACKEND column)."
     ),
+    pilot_name: str | None = _pilot_option(),
     profile: ProfileOpt = None,
     host: HostOpt = None,
     remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Show queued, running, and (with -l) finished jobs."""
     resolved = resolve_profile_cli(profile, host, remote_dir)
+    if pilot_name is not None:
+        payload = pilot.ps(resolved, pilot_name, all=all_jobs)
+        if json_output:
+            typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+            return
+        beat = (payload.get("pilot") or {}).get("heartbeat") or {}
+        live = (
+            f"dispatcher job {beat.get('job')} alive, deadline {beat.get('deadline_iso')}"
+            if beat.get("alive")
+            else "no live dispatcher"
+        )
+        typer.echo(f"pilot {pilot_name} on {resolved.host}  {live}")
+        for line in pilot.task_table(payload.get("jobs") or []):
+            typer.echo(line)
+        if not payload.get("jobs"):
+            typer.echo("Queue is empty.")
+        if payload.get("finished") and not all_jobs:
+            typer.echo(f"{payload['finished']} finished (rcc q ps --pilot {pilot_name} -l)")
+        return
     requested = (backend or resolved.queue_backend or "auto").strip().lower()
     merged = requested in {"all", "both"}
     if merged:
@@ -245,12 +383,18 @@ def logs(
     ref: str | None = typer.Argument(None, help="Job id or name (default: the newest job)."),
     follow: bool = typer.Option(False, "--follow", "-f", help="Follow the log (tail -f)."),
     backend: str | None = _backend_option(),
+    pilot_name: str | None = _pilot_option(),
     profile: ProfileOpt = None,
     host: HostOpt = None,
     remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Print (or follow) a queued job's output (task-spooler's `ts -c`/`-t`)."""
     resolved = resolve_profile_cli(profile, host, remote_dir)
+    if pilot_name is not None:
+        code = pilot.logs(resolved, pilot_name, ref, follow=follow)
+        if code != 0:
+            raise RemoteError("tail exited non-zero", exit_code=code)
+        return
     _, target = _backend(resolved, backend)
     job_id = target.resolve_ref(resolved, ref)
     info = target.status(resolved, job_id)
@@ -275,14 +419,18 @@ def wait(
         None, "--timeout", metavar="SECONDS", help="Give up after SECONDS (exit 124)."
     ),
     backend: str | None = _backend_option(),
+    pilot_name: str | None = _pilot_option(),
     profile: ProfileOpt = None,
     host: HostOpt = None,
     remote_dir: RemoteDirOpt = None,
 ) -> None:
     """Block until a queued job finishes; exit with its exit code (``ts -w``)."""
     resolved = resolve_profile_cli(profile, host, remote_dir)
-    _, target = _backend(resolved, backend)
-    code = target.wait(resolved, ref, timeout=timeout)
+    if pilot_name is not None:
+        code = pilot.wait(resolved, pilot_name, ref, timeout=timeout)
+    else:
+        _, target = _backend(resolved, backend)
+        code = target.wait(resolved, ref, timeout=timeout)
     if code is None:
         typer.echo("timed out waiting for the job", err=True)
         raise typer.Exit(code=124)
@@ -294,6 +442,7 @@ def stop(
     refs: list[str] | None = typer.Argument(None, help="Job id(s) or name(s)."),
     all_jobs: bool = typer.Option(False, "--all", "-a", help="Stop every queued and running job."),
     backend: str | None = _backend_option(),
+    pilot_name: str | None = _pilot_option(),
     profile: ProfileOpt = None,
     host: HostOpt = None,
     remote_dir: RemoteDirOpt = None,
@@ -302,6 +451,12 @@ def stop(
     if not refs and not all_jobs:
         raise typer.BadParameter("pass a job id/name or --all")
     resolved = resolve_profile_cli(profile, host, remote_dir)
+    if pilot_name is not None:
+        stopped = pilot.stop(resolved, pilot_name, [str(ref) for ref in refs or []], all=all_jobs)
+        typer.echo(
+            "Stopping " + ", ".join(map(str, stopped)) + "." if stopped else "Nothing to stop."
+        )
+        return
     _, target = _backend(resolved, backend)
     if target is slurm_queue and all_jobs:
         slurm_queue.stop(resolved, [], all=True)  # raises the helpful refusal

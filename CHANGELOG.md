@@ -8,6 +8,15 @@ larger pieces are in the README (→ Design).
 
 ### Added
 
+- **Pilot jobs** (`rcc pilot start|status|stop|list`, `rcc q add|ps|logs|wait|stop --pilot NAME`,
+  `rcc ledger --pilot NAME`): one Slurm allocation whose dispatcher runs queued tasks back to back
+  with `srun --overlap`. Tasks declare `--nodes`, `--gpus` (per node), `--time`, `--exclusive`,
+  `--head`, `--owner`, `--preflight`, `--image`; dispatch is FIFO per owner and round-robin across
+  owners, with conservative backfill; tasks that do not fit the remaining walltime wait for the next
+  pilot. SIGTERM (preemption, requeue, scancel) re-queues running tasks at the head as the next
+  attempt (`RCC_TASK_ATTEMPT`); finished tasks never re-run. State is an append-only `events.jsonl`
+  plus per-attempt stdout/stderr/status files on the shared filesystem. Optional auto-resubmit
+  respects per-partition limits from `[profiles.X.pilot.limits.<partition>]`.
 - **`rcc queue` / `rcc q`** — a task-spooler-style FIFO on the remote host: concurrency slots,
   dependencies, GPU allocation at dispatch time, host-wide GPU locks, a dispatcher shipped as
   Python source (the host needs only `python3`). `--backend slurm` turns `add` into
